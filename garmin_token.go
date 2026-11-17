@@ -5,11 +5,47 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 )
 
-const tokenEndpoint = "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token"
+const (
+	tokenEndpoint     = "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token"
+	tokenCacheTTL     = 24 * time.Hour // JWT token lifetime (24 hours)
+)
 
-func main() {
+// CachedToken holds the JWT token and its expiration time
+type CachedToken struct {
+	JWTToken string    `json:"personal-apitoken"`
+	Expires  time.Time
+}
+
+var cachedToken *CachedToken = &CachedToken{JWTToken: "", Expires: time.Now().Add(-tokenCacheTTL)}
+
+func getTokenWithCache() ([]byte, error) {
+	now := time.Now()
+
+	// Check if we have a valid cached token
+	if cachedToken.JWTToken != "" && !cachedToken.Expires.Before(now) {
+		fmt.Printf("\nUsing cached JWT token (expires: %s)\n", cachedToken.Expires.Format(time.RFC3339))
+
+		// Make request with cached JWT token
+		resp, err := makeRequest(cachedToken.JWTToken)
+		if err != nil {
+			fmt.Printf("Error making request: %v\n", err)
+			return nil, err
+		}
+		defer resp.Body.Close()
+
+		body, _ := io.ReadAll(resp.Body)
+		fmt.Printf("\nResponse Status: %s\n", resp.Status)
+		fmt.Printf("Response Body: %s\n", string(body))
+		return body, nil
+	}
+
+	// No valid cache - fetch fresh token and get JWT
+	fmt.Printf("No valid cached token. Fetching fresh token...\n")
+
 	// Try to load .env file first
 	apiKey := getApiKeyFromFile()
 
@@ -31,7 +67,7 @@ func main() {
 	fmt.Printf("Endpoint: %s\n", tokenEndpoint)
 	fmt.Printf("Authorization Header: ApiKey %s...\n\n", apiKey[:8])
 
-	// Make the request
+	// Make the request to fetch fresh token
 	resp, err := makeRequest(apiKey)
 	if err != nil {
 		fmt.Printf("Error making request: %v\n", err)
@@ -40,8 +76,18 @@ func main() {
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
-	fmt.Printf("\nResponse Status: %s\n", resp.Status)
-	fmt.Printf("Response Body: %s\n", string(body))
+
+	// Parse response - Garmin API returns a raw JWT string directly (not wrapped in JSON)
+	token := strings.TrimSpace(string(body))
+	
+	// Cache the JWT token with 24-hour expiration
+	cachedToken = &CachedToken{
+		JWTToken: token,
+		Expires:  time.Now().Add(tokenCacheTTL),
+	}
+
+	fmt.Printf("\nFetched fresh token and cached for %s\n", tokenCacheTTL)
+	return body, nil
 }
 
 // getApiKeyFromFile reads the API key from a .env file if it exists
@@ -53,15 +99,23 @@ func getApiKeyFromFile() string {
 	defer f.Close()
 
 	content, _ := io.ReadAll(f)
-	for _, line := range splitLines(string(content)) {
-		parts := splitLine(line)
-		if len(parts) == 2 && parts[0] == "GARMIN_API_KEY" {
-			return parts[1]
-		}
+
+	// Look for GARMIN_API_KEY= in the file and extract everything after = until newline
+	idx := strings.Index(string(content), `GARMIN_API_KEY=`)
+	if idx == -1 {
+		return ""
 	}
-	return ""
+
+	start := idx + len(`GARMIN_API_KEY=`)
+	end := strings.Index(string(content[start:]), "\n")
+	if end == -1 {
+		return string(content[start:])
+	}
+
+	return string(content[start : start+end])
 }
 
+// makeRequest makes an authenticated request to the Garmin token endpoint
 func makeRequest(apiKey string) (*http.Response, error) {
 	client := &http.Client{}
 
@@ -81,38 +135,14 @@ func makeRequest(apiKey string) (*http.Response, error) {
 	return resp, nil
 }
 
-// splitLines splits content into lines (handles different line endings)
-func splitLines(s string) []string {
-	lines := make([]string, 0)
-	current := ""
-	for _, c := range s {
-		if c == '\n' {
-			lines = append(lines, current)
-			current = ""
-		} else {
-			current += string(c)
-		}
+func main() {
+	_, err := getTokenWithCache()
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
 	}
-	if current != "" {
-		lines = append(lines, current)
-	}
-	return lines
-}
 
-// splitLine splits a line by the first space to get key and value
-func splitLine(line string) []string {
-	parts := make([]string, 0, 2)
-	current := ""
-	for _, c := range line {
-		if c == ' ' || c == '\t' {
-			parts = append(parts, current)
-			current = ""
-		} else {
-			current += string(c)
-		}
-	}
-	if current != "" {
-		parts = append(parts, current)
-	}
-	return parts
+	fmt.Println("\n==============================================")
+	fmt.Printf("Token: %s\n", cachedToken.JWTToken[:50]+"...")
+	fmt.Printf("Expires: %s\n", cachedToken.Expires.Format(time.RFC3339))
 }

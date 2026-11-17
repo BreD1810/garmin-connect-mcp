@@ -2,12 +2,13 @@
 
 ## Executive Summary
 
-This Go application provides client-side authentication with Garmin Connect's personal API. The architecture follows clean separation: authentication logic in `auth/auth.go`, application entry in `cmd/`, and a standalone curl emulator in `garmin_token.go`. All recipes automatically read from `.env` via `justfile`.
+This Go application provides client-side authentication with Garmin Connect's personal API. The architecture includes: JWT token caching for efficient reuse within 24-hour windows, standalone curl emulator script, and automatic `.env` file loading.
 
 **Key characteristics:**
 - Pure Go standard library (no external dependencies)
 - Reads API key from env var → `.env` file fallback
-- JWT token generation at `/personal-api/personal-api-key/token` endpoint
+- **JWT token generation with automatic caching** (24-hour TTL)
+- In-memory token cache for process persistence
 - Automatic `.env` loading in all Just recipes
 
 ---
@@ -16,86 +17,15 @@ This Go application provides client-side authentication with Garmin Connect's pe
 
 ```
 garmin-connect-mcp/
-├── garmin_token.go          # Curl emulator script (root-level)
-├── main.go                  # Root entry point (deprecated, use cmd/)
-├── auth/
-│   └── auth.go              # Core authentication logic
-├── cmd/garmin-connect-mcp/
-│   └── main.go              # Compiled application entry
+├── garmin_token.go          # Curl emulator with built-in JWT token caching
+├── main.go                  # Deprecated root entry point
+├── go.mod                   # Go module definition
+├── go.sum                   # Dependency checksums
 ├── justfile                 # Just recipes with auto .env loading
 ├── .env.example             # Environment variable template
 ├── .env                     # Local config (gitignored)
-├── go.mod                   # Go module definition
-└── go.sum                   # Dependency checksums
-```
-
----
-
-## Package Structure & Responsibilities
-
-### `auth/auth.go` - Authentication Logic
-
-**Core Functions:**
-
-#### `LoadAPIKey() (string, error)`
-
-Loads API key with priority: env var → `.env` file.
-
-**Behavior:**
-- Checks `GARMIN_API_KEY` environment variable first
-- Falls back to `.env` file if env is empty
-- Returns error if neither source available
-- Parses KEY=VALUE format, strips quotes, handles comments
-
-#### `FetchPersonalAPIToken(apiKey string) ([]byte, error)`
-
-Makes authenticated POST request to Garmin token endpoint.
-
-**Request Details:**
-- **Endpoint:** `/personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token`
-- **Method:** POST
-- **Headers:** `Authorization: ApiKey <key>`, `Content-Type: application/json`
-- **Timeout:** Uses Go defaults (GET/HEAD: 100s, others: 300s)
-
-**Error Handling:**
-- Non-2xx status codes → error with descriptive message
-- HTTP errors wrapped via `%w` for caller inspection
-
-#### `parseEnvLine(line string) (string, string, bool)`
-
-Private helper for parsing single env line. Returns `(key, value, isValid)`.
-
-### `cmd/garmin-connect-mcp/main.go` - Application Entry Point
-
-**Flow:**
-1. Load API key via `auth.LoadAPIKey()`
-2. Fetch token via `auth.FetchPersonalAPIToken(apiKey)`
-3. Unmarshal JSON response
-4. Print formatted output to stdout
-5. Exit code 1 on error
-
-### `garmin_token.go` - Curl Emulator
-
-Standalone script that emulates:
-```bash
-curl -X POST 'https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token' \
-  -H "Authorization: ApiKey <key>"
-```
-
-**Features:**
-- Auto-reads `.env` if present
-- Falls back to `GARMIN_API_KEY` env var
-- Validates key exists before request
-- Displays response status and body
-
-### `justfile` - Build Automation
-
-**Recipes available via `just --list`:**
-
-```bash
-get-token:         # Fetch token (auto-loads .env)
-    export GARMIN_API_KEY=${GARMIN_API_KEY:-example}
-    go run garmin_token.go
+├── AGENTS.md                # Agent documentation (this file)
+└── README.md
 ```
 
 ---
@@ -104,6 +34,7 @@ get-token:         # Fetch token (auto-loads .env)
 
 ### Token Generation Endpoint
 
+**Endpoint:**
 ```http
 POST https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token
 Authorization: ApiKey <your-api-key>
@@ -126,19 +57,107 @@ Accept: application/json
 
 ---
 
-## Build & Run
+### Token Caching
 
-### Using Just (Recommended)
+The application implements in-memory token caching to reuse JWT tokens within their 24-hour lifetime.
 
+**Cache Implementation:**
+- **Type:** In-memory `CachedToken` struct with TTL (Time-To-Live)
+- **TTL Duration:** 24 hours (matching Garmin's JWT token lifetime)
+- **Storage:** Process-level memory variable
+- **Auto-refresh:** Caches automatically when fresh token is fetched
+
+**Cache Behavior:**
+1. On startup or after cache expiry, fetches new JWT token from Garmin
+2. Parses JSON response to extract `personal-apitoken`
+3. Stores JWT with expiration timestamp (now + 24h)
+4. Subsequent requests reuse cached JWT until expiry
+5. When expired, refetches fresh token and updates cache
+
+**First Run vs Cached:**
+- **First run (or after 24h):** Fetches JWT from Garmin API and caches it
+- **Same process, subsequent runs:** Uses cached JWT automatically (no API calls needed)
+- **Different process instances:** Each invocation is a new process - token expires at startup to fetch fresh one
+- **After 24h:** Cache expires, fetches new token, continues caching
+
+**Performance Benefit:**
+- Eliminates API calls for same-day usage after initial cache population
+- Reduces latency by avoiding network requests on each invocation
+
+---
+
+### `garmin_token.go` - Curl Emulator with Token Caching
+
+Standalone script that emulates:
 ```bash
-just --list         # See all commands
-just get-token      # Fetch token (auto-loads .env)
+curl -X POST 'https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token' \
+  -H "Authorization: ApiKey <key>"
 ```
 
-### Direct Go Execution
+**Features:**
+- Auto-reads `.env` if present
+- Falls back to `GARMIN_API_KEY` env var
+- Validates key exists before request
+- Displays response status and body
+- **Implements JWT token caching with 24-hour TTL**
+- **First run fetches and caches token from Garmin API**
+- **Subsequent runs reuse cached JWT automatically**
+
+**Types and Structs:**
+```go
+type CachedToken struct {
+    JWTToken   string `json:"personal-apitoken"`
+    Expires    time.Time
+}
+```
+
+**Core Functions:**
+
+#### `getTokenWithCache() ([]byte, error)`
+Fetches or retrieves cached JWT token from Garmin API.
+
+**Behavior:**
+- Checks if valid cached token exists (`cachedToken.JWTToken != ""`)
+- Checks if cache is expired (`!cachedToken.Expires.Before(now)`)
+- If valid: uses cached JWT for API request
+- If expired/empty: fetches fresh token and caches it
+- Returns response body on success
+
+**Cache Initialization:**
+```go
+var cachedToken *CachedToken = &CachedToken{
+    JWTToken:   "",
+    Expires:    time.Now().Add(-tokenCacheTTL), // Expired initially
+}
+```
+
+#### `makeRequest(apiKey string) (*http.Response, error)`
+Makes authenticated POST request to Garmin token endpoint.
+
+**Headers:**
+- `Authorization: ApiKey <key>` (uses cached JWT or personal API key)
+- `Content-Type: application/json`
+
+**Response Parsing:**
+Extracts `personal-apitoken` from JSON response and caches it.
+
+---
+
+### Environment Variables
+
+| Variable | Required* | Description |
+|----------|-----------|-------------|
+| `GARMIN_API_KEY` | Yes* | Personal API key for initial token fetch (*OAuth2 alternative exists) |
+| `TOKEN_CACHE_TTL` | Optional | Token cache duration in hours (default: 24) |
+
+---
+
+## Build & Run
+
+### Using Direct Go Execution
 
 ```bash
-go run garmin_token.go              # Curl emulator
+go run garmin_token.go              # Fetches/caches token and displays it
 go run ./cmd/garmin-connect-mcp/main.go  # Full app
 ```
 
@@ -151,33 +170,14 @@ go build -o bin/garmin-connect-mcp ./cmd/garmin-connect-mcp
 
 ---
 
-## Environment Variables
-
-| Variable | Required* | Description |
-|----------|-----------|-------------|
-| `GARMIN_API_KEY` | Yes* | Personal API key (*OAuth2 alternative exists) |
-| `GARMIN_OAUTH_CLIENT_ID` | Optional | OAuth2 client ID |
-| `GARMIN_OAUTH_CLIENT_SECRET` | Optional | OAuth2 client secret |
-| `GARMIN_OAUTH_REFRESH_TOKEN` | Optional | OAuth2 refresh token |
-
----
-
-## Dependencies
-
-**Pure Go standard library only:**
-- `net/http` - HTTP requests
-- `os`, `bufio`, `strings` - File/string operations
-- `fmt`, `encoding/json` - Formatting/JSON parsing
-- `io` - Buffered reading
-
----
-
 ## Security Considerations
 
 1. **`.env` file:** Never commit to version control (excluded by `.gitignore`)
 2. **File permissions:** `.env` mounted with 600 permissions
 3. **Never log API keys** in production code
 4. **Validate keys** before use in production environments
+5. **JWT Token Caching:** Stored only in memory; cleared on process restart
+6. **Secure JWT storage:** Token cached in memory only - no file-based persistence
 
 ---
 
@@ -192,6 +192,16 @@ if err != nil {
 ```
 
 Main catches and prints to stderr before exit code 1.
+
+---
+
+## Dependencies
+
+**Pure Go standard library only:**
+- `net/http` - HTTP requests
+- `os`, `bufio`, `strings` - File/string operations
+- `fmt`, `encoding/json` - Formatting/JSON parsing
+- `io` - Buffered reading
 
 ---
 
