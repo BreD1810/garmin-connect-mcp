@@ -10,13 +10,14 @@ import (
 )
 
 const (
-	tokenEndpoint     = "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token"
-	tokenCacheTTL     = 24 * time.Hour // JWT token lifetime (24 hours)
+	tokenEndpoint    = "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token"
+	activityEndpoint = "https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities"
+	tokenCacheTTL    = 24 * time.Hour // JWT token lifetime (24 hours)
 )
 
 // CachedToken holds the JWT token and its expiration time
 type CachedToken struct {
-	JWTToken string    `json:"personal-apitoken"`
+	JWTToken string `json:"personal-apitoken"`
 	Expires  time.Time
 }
 
@@ -30,7 +31,7 @@ func getTokenWithCache() ([]byte, error) {
 		fmt.Printf("\nUsing cached JWT token (expires: %s)\n", cachedToken.Expires.Format(time.RFC3339))
 
 		// Make request with cached JWT token
-		resp, err := makeRequest(cachedToken.JWTToken)
+		resp, err := makeRequest(tokenEndpoint, cachedToken.JWTToken)
 		if err != nil {
 			fmt.Printf("Error making request: %v\n", err)
 			return nil, err
@@ -68,7 +69,7 @@ func getTokenWithCache() ([]byte, error) {
 	fmt.Printf("Authorization Header: ApiKey %s...\n\n", apiKey[:8])
 
 	// Make the request to fetch fresh token
-	resp, err := makeRequest(apiKey)
+	resp, err := makeRequest(tokenEndpoint, apiKey)
 	if err != nil {
 		fmt.Printf("Error making request: %v\n", err)
 		os.Exit(1)
@@ -79,7 +80,7 @@ func getTokenWithCache() ([]byte, error) {
 
 	// Parse response - Garmin API returns a raw JWT string directly (not wrapped in JSON)
 	token := strings.TrimSpace(string(body))
-	
+
 	// Cache the JWT token with 24-hour expiration
 	cachedToken = &CachedToken{
 		JWTToken: token,
@@ -115,11 +116,43 @@ func getApiKeyFromFile() string {
 	return string(content[start : start+end])
 }
 
-// makeRequest makes an authenticated request to the Garmin token endpoint
-func makeRequest(apiKey string) (*http.Response, error) {
+// makeAuthenticatedRequest makes an authenticated GET request to Garmin API with optional query parameters
+func makeAuthenticatedRequest(endpoint string, jwtToken string, queryParams map[string]string) (*http.Response, error) {
 	client := &http.Client{}
 
-	req, err := http.NewRequest("POST", tokenEndpoint, nil)
+	// Start with the endpoint URL
+	url := endpoint
+
+	// Add query params if provided
+	if len(queryParams) > 0 {
+		queryParts := []string{}
+		for k, v := range queryParams {
+			queryParts = append(queryParts, fmt.Sprintf("%s=%s", k, v))
+		}
+		url += "?" + strings.Join(queryParts, "&")
+	}
+
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// makeRequest makes an authenticated request to Garmin endpoints (for POST/token calls)
+func makeRequest(endpoint string, apiKey string) (*http.Response, error) {
+	client := &http.Client{}
+
+	req, err := http.NewRequest("POST", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +175,24 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Println("\n==============================================")
+	// Fetch activities using JWT token with limit=3
+	fmt.Println("")
+	fmt.Println("")
+	fmt.Println("==============================================")
 	fmt.Printf("Token: %s\n", cachedToken.JWTToken[:50]+"...")
 	fmt.Printf("Expires: %s\n", cachedToken.Expires.Format(time.RFC3339))
+
+	// Call activities endpoint using JWT token with limit=3
+	fmt.Println("")
+	fmt.Println("Fetching activities...")
+	resp, err := makeAuthenticatedRequest(activityEndpoint, cachedToken.JWTToken, map[string]string{"limit": "3"})
+	if err != nil {
+		fmt.Printf("Error fetching activities: %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Printf("Response Status: %s\n", resp.Status)
+	fmt.Printf("Activities:\n%s\n", string(body))
 }
