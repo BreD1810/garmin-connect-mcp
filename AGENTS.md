@@ -14,17 +14,20 @@ Connect activities and returns them as a markdown table.
 
 ```
 garmin-connect-mcp/
-├── main.go               # MCP server + list_activities tool registration
-├── main_test.go          # Integration tests (SDK in-memory transports)
-├── garmin_token.go       # Garmin API client (token cache, HTTP, table output)
-├── garmin_token_test.go  # Unit tests (table rendering/formatting)
+├── main.go               # Entry point: signal handling + server.Run
+├── server.go             # MCP server + list_activities tool registration
+├── garmin.go             # Garmin HTTP client: fetch + request helpers
+├── token.go              # API key loading + JWT fetch/cache
+├── activity.go           # Activity type, formatters, markdown table
+├── server_test.go        # Integration tests (SDK in-memory transports)
+├── activity_test.go      # Unit tests (table rendering/formatting)
 ├── justfile              # run/test/build/smoke recipes
 ├── .env.example          # Template; copy to .env (gitignored)
 ├── README.md
 └── AGENTS.md
 ```
 
-## MCP Server (main.go)
+## MCP Layer (server.go)
 
 - `newServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
   plus `mcp.AddTool` for `list_activities`. Called by `main()` and tests.
@@ -34,7 +37,7 @@ garmin-connect-mcp/
   execution error), not a protocol error.
 - `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 3,
   capped at 100 (`defaultActivityLimit` / `maxActivityLimit`).
-- `main()` — `signal.NotifyContext` (SIGINT/SIGTERM) → `server.Run(ctx,
+- `main()` (main.go) — `signal.NotifyContext` (SIGINT/SIGTERM) → `server.Run(ctx,
   &mcp.StdioTransport{})`. Exits 1 only on unexpected errors.
 
 Input schemas are inferred from Go structs: a field is **required** unless its
@@ -80,16 +83,17 @@ Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 | Elevation | `elevationGain` (m) | whole number + ` m` |
 | Aerobic / Anaerobic TE | `aerobicTrainingEffect` / `anaerobicTrainingEffect` | 1 decimal — `0.0` is a real value ("no benefit"), never `n/a` |
 
-Functions in `garmin_token.go`:
+Functions by file:
 
-- `getTokenWithCache(ctx)` — cached JWT, fetches on expiry
-- `fetchActivities(ctx, count)` — authenticated activity list fetch
-- `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)` — POST/GET
-  helpers on a shared `httpClient` (30s timeout)
-- `renderActivitiesTable([]Activity) string` — header, separator, one row per
-  activity; escapes `|` in names
-- `formatDuration`, `formatPace`, `formatDate`, `formatOptional` — formatting
-  helpers (see table above)
+- **token.go** — `getTokenWithCache(ctx)` (cached JWT, fetches on expiry),
+  `getApiKeyFromFile()` (`.env` → env var)
+- **garmin.go** — `fetchActivities(ctx, count)` (authenticated activity list
+  fetch), `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
+  (POST/GET helpers on a shared `httpClient` with 30s timeout)
+- **activity.go** — `renderActivitiesTable([]Activity) string` (header,
+  separator, one row per activity; escapes `|` in names), plus
+  `formatDuration`, `formatPace`, `formatDate`, `formatOptional` (see table
+  above)
 
 All Garmin HTTP calls take a `context.Context` so client cancellation aborts
 in-flight requests.
@@ -127,9 +131,9 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
 
-- `garmin_token_test.go` renders `samples/list-activities.json` and asserts
+- `activity_test.go` renders `samples/list-activities.json` and asserts
   exact table rows, plus pace/duration edge cases — no network calls.
-- `main_test.go` connects an MCP client over `mcp.NewInMemoryTransports()`
+- `server_test.go` connects an MCP client over `mcp.NewInMemoryTransports()`
   and asserts the `list_activities` tool is advertised with an optional
   `limit` argument; also unit-tests `normalizedLimit()`.
 - Never add tests that call Garmin — mock the HTTP client instead.

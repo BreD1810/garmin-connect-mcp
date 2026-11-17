@@ -74,10 +74,10 @@ func TestNormalizedLimit(t *testing.T) {
 		in   int
 		want int
 	}{
-		{0, defaultActivityLimit},     // omitted
-		{-1, defaultActivityLimit},    // nonsense in
-		{1, 1},                        // passthrough
-		{10, 10},                      // passthrough
+		{0, defaultActivityLimit},  // omitted
+		{-1, defaultActivityLimit}, // nonsense in
+		{1, 1},                     // passthrough
+		{10, 10},                   // passthrough
 		{maxActivityLimit, maxActivityLimit},
 		{maxActivityLimit + 1, maxActivityLimit}, // clamped
 	}

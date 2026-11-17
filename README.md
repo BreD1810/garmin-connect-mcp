@@ -113,10 +113,13 @@ Two kinds of tests, neither making network calls:
 
 ```
 garmin-connect-mcp/
-├── main.go               # MCP server setup + list_activities tool
-├── main_test.go          # Integration tests (in-memory transports)
-├── garmin_token.go       # Garmin API client: token cache + activity fetch
-├── garmin_token_test.go  # Unit tests (table rendering/formatting)
+├── main.go               # Entry point: signal handling + server.Run
+├── server.go             # MCP server setup + list_activities tool
+├── garmin.go             # Garmin HTTP client: activity fetch + request helpers
+├── token.go              # API key loading + JWT fetch/cache
+├── activity.go           # Activity type, formatters, markdown table
+├── server_test.go        # Integration tests (in-memory transports)
+├── activity_test.go      # Unit tests (table rendering/formatting)
 ├── justfile              # just recipes with automatic .env loading
 ├── .env.example          # Template for .env (gitignored)
 ├── samples/              # Captured API responses used by tests (gitignored)
