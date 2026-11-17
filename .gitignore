@@ -1,0 +1,21 @@
+# Build artifacts
+bin/
+*.exe
+*.dll
+
+# Environment files (with real values)
+.env
+
+# Temporary/cache files
+*.tmp
+*.bak
+*.cache
+.idea/
+.vscode/settings.json
+
+# Justfile output (just doesn't add itself by default, but just in case)
+.just-compile-cache/
+
+# OS files
+.DS_Store
+Thumbs.db
