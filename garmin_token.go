@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,184 +21,243 @@ const (
 	tokenCacheTTL    = 24 * time.Hour // JWT token lifetime (24 hours)
 )
 
-// CachedToken holds the JWT token and its expiration time
+// httpClient is shared by all Garmin requests so connections are pooled and
+// every call is bounded by a timeout.
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// CachedToken holds the JWT token and its expiration time.
 type CachedToken struct {
 	JWTToken string `json:"personal-apitoken"`
 	Expires  time.Time
 }
 
-var cachedToken *CachedToken = &CachedToken{JWTToken: "", Expires: time.Now().Add(-tokenCacheTTL)}
+var (
+	tokenMu     sync.Mutex
+	cachedToken = &CachedToken{JWTToken: "", Expires: time.Now().Add(-tokenCacheTTL)}
+)
 
-func getTokenWithCache() ([]byte, error) {
-	now := time.Now()
+// getTokenWithCache returns a valid JWT, fetching and caching a fresh one when
+// the cached token has expired. The API key comes from a .env file, falling
+// back to the GARMIN_API_KEY environment variable. Safe for concurrent use.
+func getTokenWithCache(ctx context.Context) (string, error) {
+	tokenMu.Lock()
+	defer tokenMu.Unlock()
 
-	// Check if we have a valid cached token
-	if cachedToken.JWTToken != "" && !cachedToken.Expires.Before(now) {
-		fmt.Printf("\nUsing cached JWT token (expires: %s)\n", cachedToken.Expires.Format(time.RFC3339))
-
-		// Make request with cached JWT token
-		resp, err := makeRequest(tokenEndpoint, cachedToken.JWTToken)
-		if err != nil {
-			fmt.Printf("Error making request: %v\n", err)
-			return nil, err
-		}
-		defer resp.Body.Close()
-
-		body, _ := io.ReadAll(resp.Body)
-		fmt.Printf("\nResponse Status: %s\n", resp.Status)
-		fmt.Printf("Response Body: %s\n", string(body))
-		return body, nil
+	// Reuse the cached token while it is unexpired; no network call.
+	if cachedToken.JWTToken != "" && !cachedToken.Expires.Before(time.Now()) {
+		fmt.Fprintf(os.Stderr, "Using cached JWT token (expires: %s)\n", cachedToken.Expires.Format(time.RFC3339))
+		return cachedToken.JWTToken, nil
 	}
 
-	// No valid cache - fetch fresh token and get JWT
-	fmt.Printf("No valid cached token. Fetching fresh token...\n")
-
-	// Try to load .env file first
 	apiKey := getApiKeyFromFile()
-
-	// Fall back to environment variable if not found in file
 	if apiKey == "" {
 		apiKey = os.Getenv("GARMIN_API_KEY")
 	}
-
-	// Validate API key was found
 	if apiKey == "" {
-		fmt.Println("Error: GARMIN_API_KEY is not set")
-		fmt.Println("  - Set the environment variable: export GARMIN_API_KEY=your_key_here")
-		fmt.Println("  - Or create a .env file with: GARMIN_API_KEY=your_key_here")
-		os.Exit(1)
+		return "", fmt.Errorf("GARMIN_API_KEY is not set; export it or add it to a .env file in the working directory")
 	}
 
-	fmt.Printf("Garmin Connect API Token Request\n")
-	fmt.Printf("================================\n\n")
-	fmt.Printf("Endpoint: %s\n", tokenEndpoint)
-	fmt.Printf("Authorization Header: ApiKey %s...\n\n", apiKey[:8])
+	// Echo only a short preview of the key, never the whole secret.
+	preview := apiKey
+	if len(preview) > 8 {
+		preview = preview[:8]
+	}
+	fmt.Fprintf(os.Stderr, "Fetching fresh token from %s (key: %s...)\n", tokenEndpoint, preview)
 
-	// Make the request to fetch fresh token
-	resp, err := makeRequest(tokenEndpoint, apiKey)
+	resp, err := makeRequest(ctx, tokenEndpoint, apiKey)
 	if err != nil {
-		fmt.Printf("Error making request: %v\n", err)
-		os.Exit(1)
+		return "", fmt.Errorf("request token: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
-
-	// Parse response - Garmin API returns a raw JWT string directly (not wrapped in JSON)
-	token := strings.TrimSpace(string(body))
-
-	// Cache the JWT token with 24-hour expiration
-	cachedToken = &CachedToken{
-		JWTToken: token,
-		Expires:  time.Now().Add(tokenCacheTTL),
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read token response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("token endpoint returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 
-	fmt.Printf("\nFetched fresh token and cached for %s\n", tokenCacheTTL)
-	return body, nil
+	// Garmin returns a raw JWT string as the response body.
+	token := strings.TrimSpace(string(body))
+	if token == "" {
+		return "", fmt.Errorf("token endpoint returned an empty token")
+	}
+
+	cachedToken = &CachedToken{JWTToken: token, Expires: time.Now().Add(tokenCacheTTL)}
+	fmt.Fprintf(os.Stderr, "Fetched fresh token and cached for %s\n", tokenCacheTTL)
+	return token, nil
 }
 
-// getApiKeyFromFile reads the API key from a .env file if it exists
+// getApiKeyFromFile reads the API key from a .env file in the working
+// directory, or returns "" if it is absent.
 func getApiKeyFromFile() string {
-	f, err := os.Open(".env")
+	content, err := os.ReadFile(".env")
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
 
-	content, _ := io.ReadAll(f)
-
-	// Look for GARMIN_API_KEY= in the file and extract everything after = until newline
+	// Look for GARMIN_API_KEY= in the file and take the rest of the line.
 	idx := strings.Index(string(content), `GARMIN_API_KEY=`)
 	if idx == -1 {
 		return ""
 	}
 
-	start := idx + len(`GARMIN_API_KEY=`)
-	end := strings.Index(string(content[start:]), "\n")
-	if end == -1 {
-		return string(content[start:])
+	value := string(content[idx+len(`GARMIN_API_KEY=`):])
+	if end := strings.Index(value, "\n"); end != -1 {
+		value = value[:end]
 	}
-
-	return string(content[start : start+end])
+	return strings.TrimSpace(value)
 }
 
-// makeAuthenticatedRequest makes an authenticated GET request to Garmin API with optional query parameters
-func makeAuthenticatedRequest(endpoint string, jwtToken string, queryParams map[string]string) (*http.Response, error) {
-	client := &http.Client{}
-
-	// Start with the endpoint URL
-	url := endpoint
-
-	// Add query params if provided
-	if len(queryParams) > 0 {
-		queryParts := []string{}
-		for k, v := range queryParams {
-			queryParts = append(queryParts, fmt.Sprintf("%s=%s", k, v))
-		}
-		url += "?" + strings.Join(queryParts, "&")
-	}
-
-	req, err := http.NewRequest("GET", url, nil)
+// makeRequest makes an authenticated POST request to a Garmin endpoint using
+// the personal API key (used for the token exchange).
+func makeRequest(ctx context.Context, endpoint string, apiKey string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// makeRequest makes an authenticated request to Garmin endpoints (for POST/token calls)
-func makeRequest(endpoint string, apiKey string) (*http.Response, error) {
-	client := &http.Client{}
-
-	req, err := http.NewRequest("POST", endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-
 	req.Header.Set("Authorization", fmt.Sprintf("ApiKey %s", apiKey))
 	req.Header.Set("Content-Type", "application/json")
+	return httpClient.Do(req)
+}
 
-	resp, err := client.Do(req)
+// makeAuthenticatedRequest makes an authenticated GET request to a Garmin
+// endpoint with optional query parameters.
+func makeAuthenticatedRequest(ctx context.Context, endpoint string, jwtToken string, queryParams map[string]string) (*http.Response, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if len(queryParams) > 0 {
+		q := u.Query()
+		for k, v := range queryParams {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
+	req.Header.Set("Accept", "application/json")
+	return httpClient.Do(req)
+}
+
+// fetchActivities returns the count most recent activities from Garmin,
+// authenticating with a cached or freshly fetched JWT.
+func fetchActivities(ctx context.Context, count int) ([]Activity, error) {
+	token, err := getTokenWithCache(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	return resp, nil
-}
-
-func main() {
-	_, err := getTokenWithCache()
+	resp, err := makeAuthenticatedRequest(ctx, activityEndpoint, token, map[string]string{"limit": strconv.Itoa(count)})
 	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Fetch activities using JWT token with limit=3
-	fmt.Println("")
-	fmt.Println("")
-	fmt.Println("==============================================")
-	fmt.Printf("Token: %s\n", cachedToken.JWTToken[:50]+"...")
-	fmt.Printf("Expires: %s\n", cachedToken.Expires.Format(time.RFC3339))
-
-	// Call activities endpoint using JWT token with limit=3
-	fmt.Println("")
-	fmt.Println("Fetching activities...")
-	resp, err := makeAuthenticatedRequest(activityEndpoint, cachedToken.JWTToken, map[string]string{"limit": "3"})
-	if err != nil {
-		fmt.Printf("Error fetching activities: %v\n", err)
-		os.Exit(1)
+		return nil, fmt.Errorf("fetch activities: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
-	fmt.Printf("Response Status: %s\n", resp.Status)
-	fmt.Printf("Activities:\n%s\n", string(body))
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read activities response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("activity list request failed: %s", resp.Status)
+	}
+
+	var activities []Activity
+	if err := json.Unmarshal(body, &activities); err != nil {
+		return nil, fmt.Errorf("parse activities: %w", err)
+	}
+	return activities, nil
+}
+
+// Activity mirrors the fields of an object returned by the Garmin activity
+// list endpoint that are needed for the output table.
+type Activity struct {
+	ActivityName   string `json:"activityName"`
+	StartTimeLocal string `json:"startTimeLocal"`
+	ActivityType   struct {
+		TypeKey string `json:"typeKey"`
+	} `json:"activityType"`
+	Distance                float64 `json:"distance"`
+	Duration                float64 `json:"duration"`
+	AverageSpeed            float64 `json:"averageSpeed"`
+	AverageHR               float64 `json:"averageHR"`
+	ElevationGain           float64 `json:"elevationGain"`
+	AerobicTrainingEffect   float64 `json:"aerobicTrainingEffect"`
+	AnaerobicTrainingEffect float64 `json:"anaerobicTrainingEffect"`
+}
+
+// formatDuration renders seconds as m:ss, or h:mm:ss when the duration is an
+// hour or longer.
+func formatDuration(seconds float64) string {
+	total := int(math.Round(seconds))
+	hours := total / 3600
+	minutes := (total % 3600) / 60
+	secs := total % 60
+	if hours > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", hours, minutes, secs)
+	}
+	return fmt.Sprintf("%d:%02d", minutes, secs)
+}
+
+// formatPace converts an average speed in m/s to a min:sec/km pace string.
+// Returns "n/a" when there is no distance to pace against.
+func formatPace(averageSpeed float64) string {
+	if averageSpeed <= 0 {
+		return "n/a"
+	}
+	secondsPerKm := int(math.Round(1000 / averageSpeed))
+	return fmt.Sprintf("%d:%02d/km", secondsPerKm/60, secondsPerKm%60)
+}
+
+// formatDate trims a Garmin "2006-01-02 15:04:05" timestamp to minute
+// precision, falling back to the raw string if it cannot be parsed.
+func formatDate(startTimeLocal string) string {
+	parsed, err := time.Parse("2006-01-02 15:04:05", startTimeLocal)
+	if err != nil {
+		return startTimeLocal
+	}
+	return parsed.Format("2006-01-02 15:04")
+}
+
+// formatOptional returns "n/a" for zero values, which Garmin uses as a
+// placeholder for missing metrics (e.g. activities without heart rate data).
+func formatOptional(value float64, format string) string {
+	if value == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf(format, value)
+}
+
+// renderActivitiesTable builds a GitHub-flavored markdown table with one row
+// per activity. Columns: date, name, type, distance, duration, avg pace,
+// avg HR, elevation, aerobic/anaerobic training effect.
+func renderActivitiesTable(activities []Activity) string {
+	var sb strings.Builder
+
+	sb.WriteString("| Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |\n")
+	sb.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
+
+	for _, a := range activities {
+		name := strings.ReplaceAll(a.ActivityName, "|", "\\|")
+		sb.WriteString(fmt.Sprintf("| %s | %s | %s | %.2f km | %s | %s | %s | %.0f m | %s | %s |\n",
+			formatDate(a.StartTimeLocal),
+			name,
+			a.ActivityType.TypeKey,
+			a.Distance/1000,
+			formatDuration(a.Duration),
+			formatPace(a.AverageSpeed),
+			formatOptional(a.AverageHR, "%.0f"),
+			a.ElevationGain,
+			fmt.Sprintf("%.1f", a.AerobicTrainingEffect),
+			fmt.Sprintf("%.1f", a.AnaerobicTrainingEffect),
+		))
+	}
+
+	return sb.String()
 }

@@ -1,17 +1,29 @@
 # Garmin Connect MCP Server
 
-A Go command-line tool that authenticates with Garmin Connect's personal API
-and prints a markdown table of your recent activities.
+A [Model Context Protocol](https://modelcontextprotocol.io) server in Go that
+exposes your Garmin Connect activity history to MCP clients such as Claude
+Desktop and Claude Code. It authenticates with Garmin's personal API, caches
+the JWT in memory, and serves one tool over stdio.
 
 ## Features
 
+- Single `list_activities` tool returning a GitHub-flavored markdown table
+- Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
-- Prints a GitHub-flavored markdown table of activities to stdout
-- All diagnostics go to stderr, so stdout pipes cleanly to a file
-- Zero dependencies — Go standard library only
+- Failures (missing key, Garmin errors) surface as tool errors, never crash
+  the server
+- Diagnostics go to stderr; stdout carries the JSON-RPC stream only
 
-## Output
+## Tool
+
+### `list_activities`
+
+Lists your most recent Garmin Connect activities as a markdown table.
+
+| Argument | Type | Default | Description |
+|----------|------|---------|-------------|
+| `limit` | integer | 3 | Maximum number of recent activities to return (capped at 100) |
 
 ```
 | Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |
@@ -39,33 +51,48 @@ cd garmin-connect-mcp
 cp .env.example .env
 # edit .env and set GARMIN_API_KEY=your-key
 
-just                    # run (auto-loads .env)
-# or without just:
-export GARMIN_API_KEY="your-key"
-go run garmin_token.go
+just build               # build to bin/garmin-connect-mcp
+just test                # run tests
+just smoke               # verify the stdio handshake + tools/list
 ```
 
-Save the table to a file:
+### Registering with an MCP client
+
+Build the binary first, then point your client at it. **Set `GARMIN_API_KEY`
+in the client's `env` block** — MCP clients usually spawn the server with an
+arbitrary working directory, so a `.env` file next to the repo may not be
+found.
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "garmin-connect": {
+      "command": "/absolute/path/to/garmin-connect-mcp/bin/garmin-connect-mcp",
+      "env": {
+        "GARMIN_API_KEY": "your-key"
+      }
+    }
+  }
+}
+```
+
+Claude Code:
 
 ```bash
-go run garmin_token.go > activities.md   # diagnostics still show in the terminal
+claude mcp add garmin-connect -e GARMIN_API_KEY=your-key -- \
+  /absolute/path/to/garmin-connect-mcp/bin/garmin-connect-mcp
 ```
 
 ### Just recipes
 
 ```bash
-just --list    # see available commands
-just get-token # run the program (fetches token + prints activity table)
-```
-
-> The `get-token` recipe name is historical — it now runs the full flow:
-> fetch a token, retrieve your activities, print the table.
-
-## Build
-
-```bash
-go build -o bin/garmin-connect-mcp .
-./bin/garmin-connect-mcp
+just --list   # see available commands
+just run      # run the MCP server on stdio (Ctrl-C to stop)
+just test     # run the test suite (no network calls)
+just build    # build bin/garmin-connect-mcp
+just smoke    # pipe initialize + tools/list through the built binary
 ```
 
 ## Tests
@@ -74,15 +101,21 @@ go build -o bin/garmin-connect-mcp .
 go test ./...
 ```
 
-Tests render `samples/list-activities.json` (a captured API response) and make
-no network calls. `samples/` is gitignored, so on a fresh clone the tests
-require you to place a captured activity-list response at that path.
+Two kinds of tests, neither making network calls:
+
+- Rendering/formatting tests over `samples/list-activities.json` (a captured
+  API response). `samples/` is gitignored, so on a fresh clone these tests
+  require you to place a captured activity-list response at that path.
+- An integration test that connects an MCP client to the server over the SDK's
+  in-memory transports and checks the advertised tool schema.
 
 ## Project Structure
 
 ```
 garmin-connect-mcp/
-├── garmin_token.go       # Token fetch/caching + activity table output
+├── main.go               # MCP server setup + list_activities tool
+├── main_test.go          # Integration tests (in-memory transports)
+├── garmin_token.go       # Garmin API client: token cache + activity fetch
 ├── garmin_token_test.go  # Unit tests (table rendering/formatting)
 ├── justfile              # just recipes with automatic .env loading
 ├── .env.example          # Template for .env (gitignored)
@@ -94,9 +127,10 @@ garmin-connect-mcp/
 
 ## Authentication
 
-The tool uses Garmin's **direct personal API key** flow only:
+The server uses Garmin's **direct personal API key** flow only:
 
-1. Reads `GARMIN_API_KEY` from a `.env` file, or from the environment
+1. Reads `GARMIN_API_KEY` from a `.env` file in the working directory, or from
+   the environment (preferred for MCP clients)
 2. Exchanges it for a JWT at the token endpoint (cached in memory for 24h)
 3. Calls the activity list endpoint with `Authorization: Bearer <jwt>`
 
@@ -113,11 +147,14 @@ curl -X POST 'https://personal.connectapi.garmin.com/personalapitoken-service/pe
 - API keys and tokens are only ever printed to stderr, and the key is truncated
   to its first 8 characters
 - The JWT lives in process memory only; nothing is persisted to disk
+- stdout is the MCP protocol channel — the server never writes anything else
+  there
 
 ## Troubleshooting
 
 | Issue | Solution |
 |-------|----------|
-| `GARMIN_API_KEY is not set` | Create `.env` from `.env.example`, or export the variable |
+| `GARMIN_API_KEY is not set` | Set the variable in your MCP client's `env` block, or run from a directory containing `.env` |
+| Server not listed / handshake fails | Run `just smoke` to verify the stdio transport; check the client's stderr logs |
 | Auth errors | Verify the key with the manual `curl` above |
 | Build errors | `go mod download` |

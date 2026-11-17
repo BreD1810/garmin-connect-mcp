@@ -2,25 +2,43 @@
 
 ## Overview
 
-Pure Go (stdlib only) client for Garmin Connect's personal API. Fetches a JWT
-token, then prints a markdown table of recent activities to stdout.
+Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
+Exposes one tool, `list_activities`, which fetches the caller's recent Garmin
+Connect activities and returns them as a markdown table.
 
-- API key from `GARMIN_API_KEY` env var, falling back to `.env`
-- JWT cached in memory for 24h (Garmin token lifetime)
-- `just` runs the program (`set dotenv-load` auto-loads `.env`)
+- API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
+- JWT cached in memory for 24h (Garmin token lifetime), guarded by a mutex
+- stdout is the JSON-RPC channel — never print anything else there
 
 ## Project Structure
 
 ```
 garmin-connect-mcp/
-├── garmin_token.go       # Token fetch/caching + activity table output
+├── main.go               # MCP server + list_activities tool registration
+├── main_test.go          # Integration tests (SDK in-memory transports)
+├── garmin_token.go       # Garmin API client (token cache, HTTP, table output)
 ├── garmin_token_test.go  # Unit tests (table rendering/formatting)
-├── go.mod / go.sum
-├── justfile              # `just` → go run garmin_token.go
+├── justfile              # run/test/build/smoke recipes
 ├── .env.example          # Template; copy to .env (gitignored)
 ├── README.md
 └── AGENTS.md
 ```
+
+## MCP Server (main.go)
+
+- `newServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
+  plus `mcp.AddTool` for `list_activities`. Called by `main()` and tests.
+- `listActivities(ctx, req, listActivitiesArgs)` — tool handler. Returns the
+  table as `TextContent`; any error (missing key, Garmin failure) is returned
+  as the handler's error, which the SDK turns into `isError: true` (tool
+  execution error), not a protocol error.
+- `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 3,
+  capped at 100 (`defaultActivityLimit` / `maxActivityLimit`).
+- `main()` — `signal.NotifyContext` (SIGINT/SIGTERM) → `server.Run(ctx,
+  &mcp.StdioTransport{})`. Exits 1 only on unexpected errors.
+
+Input schemas are inferred from Go structs: a field is **required** unless its
+`json` tag has `omitempty`. The `jsonschema:"..."` tag sets the description.
 
 ## API
 
@@ -31,26 +49,26 @@ POST https://personal.connectapi.garmin.com/personalapitoken-service/personal-ap
 Authorization: ApiKey <your-api-key>
 ```
 
-Response: `{"personal-apitoken": "<jwt>", "token-type": "Bearer"}`
+Response body is the raw JWT string.
 
 ### Token caching
 
-`var cachedToken *CachedToken` holds `JWTToken` + `Expires` (now + 24h),
-initialized expired. `getTokenWithCache()` reuses the JWT while unexpired,
-otherwise reads the key (`.env` → env var), fetches a fresh token, and caches
-it. The cache is process-memory only — every new process fetches once.
+`getTokenWithCache(ctx)` returns a valid JWT: it reuses the cached one while
+unexpired (no network call), otherwise reads the key (`.env` → env var),
+fetches a fresh token, and caches it. Guarded by `tokenMu`, so concurrent tool
+calls are safe. Cache is process-memory only — every new process fetches once.
 
 ### Activity endpoint
 
-`GET https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities?limit=N`
+`fetchActivities(ctx, count)` — GET
+`https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities?limit=count`
 with `Authorization: Bearer <jwt>`.
 
 ## Activity Table Output
 
-`main()` prints a markdown table to stdout — its **only** stdout output. All
-diagnostics go to stderr, so `./garmin-connect-mcp > activities.md` is clean.
-
-Columns: Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE
+`renderActivitiesTable([]Activity) string` renders a markdown table — the
+tool's text result. Columns: Date | Activity | Type | Distance | Duration |
+Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 
 | Field | Source | Format |
 |-------|--------|--------|
@@ -64,20 +82,25 @@ Columns: Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elev
 
 Functions in `garmin_token.go`:
 
+- `getTokenWithCache(ctx)` — cached JWT, fetches on expiry
+- `fetchActivities(ctx, count)` — authenticated activity list fetch
+- `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)` — POST/GET
+  helpers on a shared `httpClient` (30s timeout)
 - `renderActivitiesTable([]Activity) string` — header, separator, one row per
-  activity; escapes `|` in names.
-- `formatDuration(seconds float64) string` — `m:ss` / `h:mm:ss`.
-- `formatPace(averageSpeed float64) string` — m/s → `min:sec/km`.
-- `formatDate(startTimeLocal string) string` — minute precision.
-- `formatOptional(value float64, format string) string` — `n/a` for zero;
-  used only for HR (training effect prints `%.1f` because `0.0` is meaningful).
+  activity; escapes `|` in names
+- `formatDuration`, `formatPace`, `formatDate`, `formatOptional` — formatting
+  helpers (see table above)
+
+All Garmin HTTP calls take a `context.Context` so client cancellation aborts
+in-flight requests.
 
 ## Build & Run
 
 ```bash
-just                    # run
-go test ./...           # tests (render the sample in samples/list-activities.json)
-go build -o bin/garmin-connect-mcp .
+just build   # go build -o bin/garmin-connect-mcp .
+just run     # run the server on stdio
+just test    # go test ./... (no network calls)
+just smoke   # pipe initialize + tools/list through the built binary
 ```
 
 ## Environment Variables
@@ -86,21 +109,30 @@ go build -o bin/garmin-connect-mcp .
 |----------|----------|-------------|
 | `GARMIN_API_KEY` | Yes | Personal API key (from `.env` or environment) |
 
+For MCP clients, set the key in the client's `env` block — the client's
+working directory is usually not the repo, so `.env` won't be found.
+
 ## Security
 
 - `.env` is gitignored; keep permissions at 600 and never commit it
 - Never log API keys (only the first 8 chars are echoed, to stderr)
 - JWT lives in process memory only — no file persistence
+- stdout carries JSON-RPC only; diagnostics go to stderr
 
 ## Error Handling
 
-Errors wrap with `%w`; `main()` prints to stderr and exits 1.
+Errors wrap with `%w` and propagate out of the tool handler — the SDK reports
+them as tool execution errors (`isError: true`). The server never exits on
+tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
 
-`garmin_token_test.go` renders `samples/list-activities.json` and asserts
-exact table rows, plus pace/duration edge cases — no network calls. Mock the
-HTTP client for any new tests that hit Garmin.
+- `garmin_token_test.go` renders `samples/list-activities.json` and asserts
+  exact table rows, plus pace/duration edge cases — no network calls.
+- `main_test.go` connects an MCP client over `mcp.NewInMemoryTransports()`
+  and asserts the `list_activities` tool is advertised with an optional
+  `limit` argument; also unit-tests `normalizedLimit()`.
+- Never add tests that call Garmin — mock the HTTP client instead.
 
 ## Troubleshooting
 
@@ -109,6 +141,7 @@ HTTP client for any new tests that hit Garmin.
 | Build errors | `go mod download` |
 | Permission denied on `.env` | `cp .env.example .env && chmod 600 .env` |
 | Auth errors | Verify key manually: `curl -X POST 'https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token' -H "Authorization: ApiKey your-key" -v` |
+| Client shows no tools | Run `just smoke` to test the stdio handshake |
 
 ## Documentation Maintenance
 
