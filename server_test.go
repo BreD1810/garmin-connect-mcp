@@ -45,7 +45,7 @@ func TestListActivitiesToolRegistered(t *testing.T) {
 		t.Fatal("tool has no input schema")
 	}
 
-	// The limit argument must exist and be optional (not in "required").
+	// Every argument must be present and optional (not in "required").
 	// InputSchema is `any` (typically a *jsonschema.Schema), so round-trip it
 	// through JSON before inspecting.
 	raw, err := json.Marshal(tool.InputSchema)
@@ -59,12 +59,14 @@ func TestListActivitiesToolRegistered(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatalf("parse input schema: %v", err)
 	}
-	if _, ok := schema.Properties["limit"]; !ok {
-		t.Error("input schema has no limit property")
+	for _, prop := range []string{"limit", "startDate", "endDate"} {
+		if _, ok := schema.Properties[prop]; !ok {
+			t.Errorf("input schema has no %s property", prop)
+		}
 	}
 	for _, r := range schema.Required {
-		if r == "limit" {
-			t.Error("limit must be optional, but it is required")
+		if _, ok := schema.Properties[r]; ok {
+			t.Errorf("%s must be optional, but it is required", r)
 		}
 	}
 }
@@ -74,16 +76,41 @@ func TestNormalizedLimit(t *testing.T) {
 		in   int
 		want int
 	}{
-		{0, defaultActivityLimit},  // omitted
-		{-1, defaultActivityLimit}, // nonsense in
-		{1, 1},                     // passthrough
-		{10, 10},                   // passthrough
+		{0, 0},  // omitted: no limit param, API default of 99
+		{-1, 0}, // nonsense in: treated as omitted
+		{1, 1},  // passthrough
+		{10, 10},
 		{maxActivityLimit, maxActivityLimit},
 		{maxActivityLimit + 1, maxActivityLimit}, // clamped
 	}
 	for _, c := range cases {
 		if got := (listActivitiesArgs{Limit: c.in}).normalizedLimit(); got != c.want {
 			t.Errorf("normalizedLimit(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    listActivitiesArgs
+		wantErr bool
+	}{
+		{"both empty", listActivitiesArgs{}, false},
+		{"valid range", listActivitiesArgs{StartDate: "2026-01-01", EndDate: "2026-01-31"}, false},
+		{"same day", listActivitiesArgs{StartDate: "2026-01-01", EndDate: "2026-01-01"}, false},
+		{"start only", listActivitiesArgs{StartDate: "2026-11-17"}, false},
+		{"end only", listActivitiesArgs{EndDate: "2026-11-17"}, false},
+		{"start after end", listActivitiesArgs{StartDate: "2026-02-01", EndDate: "2026-01-01"}, true},
+		{"bad format", listActivitiesArgs{StartDate: "01/02/2026"}, true},
+		{"unpadded", listActivitiesArgs{StartDate: "2026-2-3"}, true},
+		{"impossible date", listActivitiesArgs{EndDate: "2026-13-01"}, true},
+		{"garbage", listActivitiesArgs{EndDate: "yesterday"}, true},
+	}
+	for _, c := range cases {
+		err := c.args.validate()
+		if (err != nil) != c.wantErr {
+			t.Errorf("%s: validate() error = %v, wantErr %t", c.name, err, c.wantErr)
 		}
 	}
 }

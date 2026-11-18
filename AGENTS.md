@@ -21,6 +21,7 @@ garmin-connect-mcp/
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (SDK in-memory transports)
 ├── activity_test.go      # Unit tests (table rendering/formatting)
+├── garmin_test.go        # Unit tests (query parameter building)
 ├── justfile              # run/test/build/smoke recipes
 ├── .env.example          # Template; copy to .env (gitignored)
 ├── README.md
@@ -31,12 +32,17 @@ garmin-connect-mcp/
 
 - `newServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
   plus `mcp.AddTool` for `list_activities`. Called by `main()` and tests.
-- `listActivities(ctx, req, listActivitiesArgs)` — tool handler. Returns the
-  table as `TextContent`; any error (missing key, Garmin failure) is returned
-  as the handler's error, which the SDK turns into `isError: true` (tool
-  execution error), not a protocol error.
-- `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 3,
-  capped at 100 (`defaultActivityLimit` / `maxActivityLimit`).
+- `listActivities(ctx, req, listActivitiesArgs)` — tool handler. Runs
+  `args.validate()` first (strict dates), then returns the table as
+  `TextContent`; any error (invalid args, missing key, Garmin failure) is
+  returned as the handler's error, which the SDK turns into `isError: true`
+  (tool execution error), not a protocol error.
+- `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 0,
+  which omits the query param so Garmin's API default of 99 applies;
+  >500 → 500 (`maxActivityLimit`).
+- `listActivitiesArgs.validate()` — `startDate`/`endDate` must each parse as
+  `YYYY-MM-DD` (strict, zero-padded) when present, and `startDate` must not
+  be after `endDate`. Returns an error before any network call.
 - `main()` (main.go) — `signal.NotifyContext` (SIGINT/SIGTERM) → `server.Run(ctx,
   &mcp.StdioTransport{})`. Exits 1 only on unexpected errors.
 
@@ -63,9 +69,11 @@ calls are safe. Cache is process-memory only — every new process fetches once.
 
 ### Activity endpoint
 
-`fetchActivities(ctx, count)` — GET
-`https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities?limit=count`
-with `Authorization: Bearer <jwt>`.
+`fetchActivities(ctx, count, startDate, endDate)` — GET
+`https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities?limit=count&startDate=...&endDate=...`
+with `Authorization: Bearer <jwt>`. `activityQueryParams(count, startDate,
+endDate)` builds the query map: `count <= 0` omits `limit` entirely (Garmin's
+API default is 99), and empty dates are omitted.
 
 ## Activity Table Output
 
@@ -87,8 +95,10 @@ Functions by file:
 
 - **token.go** — `getTokenWithCache(ctx)` (cached JWT, fetches on expiry),
   `getApiKeyFromFile()` (`.env` → env var)
-- **garmin.go** — `fetchActivities(ctx, count)` (authenticated activity list
-  fetch), `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
+- **garmin.go** — `fetchActivities(ctx, count, startDate, endDate)`
+  (authenticated activity list fetch; `count <= 0` → no limit param),
+  `activityQueryParams(count, startDate, endDate)` (query map builder),
+  `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
 - **activity.go** — `renderActivitiesTable([]Activity) string` (header,
   separator, one row per activity; escapes `|` in names), plus
@@ -134,8 +144,11 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 - `activity_test.go` renders `samples/list-activities.json` and asserts
   exact table rows, plus pace/duration edge cases — no network calls.
 - `server_test.go` connects an MCP client over `mcp.NewInMemoryTransports()`
-  and asserts the `list_activities` tool is advertised with an optional
-  `limit` argument; also unit-tests `normalizedLimit()`.
+  and asserts the `list_activities` tool advertises optional `limit`,
+  `startDate`, `endDate` arguments; also unit-tests `normalizedLimit()` and
+  `validate()`.
+- `garmin_test.go` unit-tests `activityQueryParams()` (notably: no `limit`
+  param when the limit is omitted) — no network calls.
 - Never add tests that call Garmin — mock the HTTP client instead.
 
 ## Troubleshooting

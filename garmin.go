@@ -53,15 +53,35 @@ func makeAuthenticatedRequest(ctx context.Context, endpoint string, jwtToken str
 	return httpClient.Do(req)
 }
 
-// fetchActivities returns the count most recent activities from Garmin,
-// authenticating with a cached or freshly fetched JWT.
-func fetchActivities(ctx context.Context, count int) ([]Activity, error) {
+// activityQueryParams builds the query string for the activity list endpoint.
+// count <= 0 means "no limit" and omits the parameter entirely, so Garmin
+// applies its own default (99). startDate and endDate are passed through
+// as-is (YYYY-MM-DD); empty means unset.
+func activityQueryParams(count int, startDate, endDate string) map[string]string {
+	params := make(map[string]string)
+	if count > 0 {
+		params["limit"] = strconv.Itoa(count)
+	}
+	if startDate != "" {
+		params["startDate"] = startDate
+	}
+	if endDate != "" {
+		params["endDate"] = endDate
+	}
+	return params
+}
+
+// fetchActivities returns matching activities from Garmin, authenticating
+// with a cached or freshly fetched JWT. count <= 0 omits the limit (Garmin
+// then returns its default of 99); startDate and endDate (YYYY-MM-DD) bound
+// the range, empty means unrestricted.
+func fetchActivities(ctx context.Context, count int, startDate, endDate string) ([]Activity, error) {
 	token, err := getTokenWithCache(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := makeAuthenticatedRequest(ctx, activityEndpoint, token, map[string]string{"limit": strconv.Itoa(count)})
+	resp, err := makeAuthenticatedRequest(ctx, activityEndpoint, token, activityQueryParams(count, startDate, endDate))
 	if err != nil {
 		return nil, fmt.Errorf("fetch activities: %w", err)
 	}

@@ -19,11 +19,17 @@ the JWT in memory, and serves one tool over stdio.
 
 ### `list_activities`
 
-Lists your most recent Garmin Connect activities as a markdown table.
+Lists your Garmin Connect activities as a markdown table, optionally filtered
+by date range.
 
 | Argument | Type | Default | Description |
 |----------|------|---------|-------------|
-| `limit` | integer | 3 | Maximum number of recent activities to return (capped at 100) |
+| `limit` | integer | 99 (Garmin API default) | Maximum number of activities to return (capped at 500); omit to use the API default |
+| `startDate` | string | — | Only include activities starting on or after this date (`YYYY-MM-DD`) |
+| `endDate` | string | — | Only include activities starting on or before this date (`YYYY-MM-DD`) |
+
+`startDate` must not be after `endDate`; malformed dates are rejected with a
+tool error before any request is made.
 
 ```
 | Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |
@@ -120,6 +126,7 @@ garmin-connect-mcp/
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (in-memory transports)
 ├── activity_test.go      # Unit tests (table rendering/formatting)
+├── garmin_test.go        # Unit tests (activity query parameter building)
 ├── justfile              # just recipes with automatic .env loading
 ├── .env.example          # Template for .env (gitignored)
 ├── samples/              # Captured API responses used by tests (gitignored)
