@@ -3,19 +3,19 @@
 A [Model Context Protocol](https://modelcontextprotocol.io) server in Go that
 exposes your Garmin Connect activity history to MCP clients such as Claude
 Desktop and Claude Code. It authenticates with Garmin's personal API, caches
-the JWT in memory, and serves one tool over stdio.
+the JWT in memory, and serves two tools over stdio.
 
 ## Features
 
-- Single `list_activities` tool returning a GitHub-flavored markdown table
+- **`list_activities`**: Lists Garmin Connect activities as a markdown table, optionally filtered by date range
+- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
-- Failures (missing key, Garmin errors) surface as tool errors, never crash
-  the server
+- Failures (missing key, Garmin errors) surface as tool errors, never crash the server
 - Diagnostics go to stderr; stdout carries the JSON-RPC stream only
 
-## Tool
+## Tools
 
 ### `list_activities`
 
@@ -41,6 +41,43 @@ tool error before any request is made.
 Units are metric: km, min/km pace, metres of elevation. Missing metrics (e.g.
 no heart rate strap) show as `n/a`; a training effect of `0.0` is a real value
 ("no benefit"), not missing data.
+
+### `get_activity_streams`
+
+Downloads a Garmin Connect activity file, decodes its FIT record stream, and
+returns a markdown summary with JSON structured data. The tool:
+
+- Downloads the activity from Garmin's download endpoint
+- Handles ZIP-extracted FIT files automatically
+- Decodes record messages (timestamp, heart rate, speed, distance)
+- Downsamples records to one row every N seconds (default 60s)
+- Returns a markdown table of downsampled points plus JSON data
+
+| Argument | Type | Default | Description |
+|----------|------|---------|-------------|
+| `activity_id` | integer (required) | — | Garmin Connect activity ID |
+| `sample_seconds` | integer | 60 | Downsample interval in seconds; must be between 1 and 3600 |
+
+**Example response:**
+
+```
+## Activity 12345678 — Stream Summary
+
+- **Samples:** 144 (one every 60s)
+- **Period:** 2026-11-17T18:00:00Z → 2026-11-17T20:00:00Z
+- **Avg HR:** 145 bpm | **Max HR:** 189 bpm
+- **Avg Speed:** 3.45 m/s | **Distance:** 4.82 km
+
+### Downsampled Records
+
+| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) |
+|---|---|---|---|
+| 2026-11-17T18:00:00Z | 142 | 3.500 | 210 |
+| 2026-11-17T18:01:00Z | 148 | 3.520 | 215 |
+| ... | ... | ... | ... |
+
+The full downsampled series is also returned as structured JSON in the tool result.
+```
 
 ## Prerequisites
 
@@ -120,8 +157,9 @@ Two kinds of tests, neither making network calls:
 ```
 garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
-├── server.go             # MCP server setup + list_activities tool
+├── server.go             # MCP server setup + tool registration
 ├── garmin.go             # Garmin HTTP client: activity fetch + request helpers
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (in-memory transports)

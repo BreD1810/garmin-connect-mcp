@@ -3,8 +3,10 @@
 ## Overview
 
 Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
-Exposes one tool, `list_activities`, which fetches the caller's recent Garmin
-Connect activities and returns them as a markdown table.
+Exposes two tools:
+- `list_activities`: fetches recent Garmin Connect activities as a markdown table
+- `get_activity_streams`: downloads a FIT activity file, decodes its record stream,
+  downsamples it for graphing (pace/HR), and returns a markdown summary + JSON data.
 
 - API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
 - JWT cached in memory for 24h (Garmin token lifetime), guarded by a mutex
@@ -15,8 +17,9 @@ Connect activities and returns them as a markdown table.
 ```
 garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
-├── server.go             # MCP server + list_activities tool registration
+├── server.go             # MCP server + tool registration
 ├── garmin.go             # Garmin HTTP client: fetch + request helpers
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (SDK in-memory transports)
@@ -31,12 +34,18 @@ garmin-connect-mcp/
 ## MCP Layer (server.go)
 
 - `newServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
-  plus `mcp.AddTool` for `list_activities`. Called by `main()` and tests.
+  plus tool registrations for `list_activities` and `get_activity_streams`. Called
+  by `main()` and tests.
 - `listActivities(ctx, req, listActivitiesArgs)` — tool handler. Runs
   `args.validate()` first (strict dates), then returns the table as
   `TextContent`; any error (invalid args, missing key, Garmin failure) is
   returned as the handler's error, which the SDK turns into `isError: true`
   (tool execution error), not a protocol error.
+- `getActivityStreams(ctx, req, getActivityStreamsArgs)` — tool handler.
+  Downloads FIT file from Garmin Connect API, decodes record stream,
+  downsamples records to one row every N seconds (default 60s), and returns
+  a markdown summary with JSON structured data. Errors (missing activity, auth
+  failure, decode errors) are returned as tool execution errors.
 - `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 0,
   which omits the query param so Garmin's API default of 99 applies;
   >500 → 500 (`maxActivityLimit`).
@@ -48,6 +57,13 @@ garmin-connect-mcp/
 
 Input schemas are inferred from Go structs: a field is **required** unless its
 `json` tag has `omitempty`. The `jsonschema:"..."` tag sets the description.
+
+### Tool Summaries
+
+| Tool | Arguments | Description |
+|------|-----------|-------------|
+| list_activities | limit (optional), startDate, endDate | Fetch recent activities in a date range |
+| get_activity_streams | activity_id (required), sample_seconds (optional) | Download FIT file and return downsampled record stream |
 
 ## API
 
@@ -81,6 +97,15 @@ API default is 99), and empty dates are omitted.
 tool's text result. Columns: Date | Activity | Type | Distance | Duration |
 Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 
+### Stream Summary Output
+
+`renderStreamsMarkdown(*streamSummary) string` returns a markdown summary with:
+- Header with activity ID
+- Statistics: sample count, period, avg/max HR, avg speed, distance
+- Markdown table of downsampled records (Time, HR, Speed, Distance)
+
+The structured JSON result contains the full `[]streamPoint` slice.
+
 | Field | Source | Format |
 |-------|--------|--------|
 | Date | `startTimeLocal` | `2006-01-02 15:04`; raw string if unparseable |
@@ -91,6 +116,39 @@ Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 | Elevation | `elevationGain` (m) | whole number + ` m` |
 | Aerobic / Anaerobic TE | `aerobicTrainingEffect` / `anaerobicTrainingEffect` | 1 decimal — `0.0` is a real value ("no benefit"), never `n/a` |
 
+### Stream Fields
+
+| Field | Source | Format |
+|-------|--------|--------|
+| Timestamp | `startTimeLocal` | ISO8601 UTC string |
+| HeartRate | FIT heart rate record | BPM, integer |
+| Speed | Enhanced speed field | m/s, rounded to 3 decimals |
+| Distance | FIT distance field | meters, rounded to 1 decimal |
+
+### streamSummary Schema
+
+```json
+{
+  "activity_id": int,
+  "sample_seconds": int,
+  "point_count": int,
+  "start": "ISO8601",
+  "end": "ISO8601",
+  "avg_hr_bpm": float,
+  "max_hr_bpm": int,
+  "avg_speed_mps": float,
+  "distance_m": float,
+  "points": [
+    {
+      "timestamp": "ISO8601",
+      "heart_rate": int,
+      "speed_mps": float,
+      "distance_m": float
+    }
+  ]
+}
+```
+
 Functions by file:
 
 - **token.go** — `getTokenWithCache(ctx)` (cached JWT, fetches on expiry),
@@ -100,6 +158,10 @@ Functions by file:
   `activityQueryParams(count, startDate, endDate)` (query map builder),
   `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
+- **garmin_streams.go** — `getActivityStreams()` downloads FIT file,
+  extracts record messages (num 219), decodes fields via field numbers
+  (timestamp=18, HR=10, speed=25, distance=2), downsamples by time interval,
+  and renders the markdown summary.
 - **activity.go** — `renderActivitiesTable([]Activity) string` (header,
   separator, one row per activity; escapes `|` in names), plus
   `formatDuration`, `formatPace`, `formatDate`, `formatOptional` (see table
@@ -116,6 +178,37 @@ just run     # run the server on stdio
 just test    # go test ./... (no network calls)
 just smoke   # pipe initialize + tools/list through the built binary
 ```
+
+## Tool Usage Examples
+
+### list_activities
+
+```json
+{
+  "name": "list_activities",
+  "arguments": {
+    "startDate": "2026-01-01",
+    "endDate": "2026-01-31",
+    "limit": 10
+  }
+}
+```
+
+### get_activity_streams
+
+```json
+{
+  "name": "get_activity_streams",
+  "arguments": {
+    "activity_id": 12345678,
+    "sample_seconds": 60
+  }
+}
+```
+
+The response contains:
+- **TextContent**: Markdown summary with downsampled records table
+- **Result**: JSON object (`streamSummary`) matching the schema above
 
 ## Environment Variables
 
@@ -141,15 +234,14 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
 
-- `activity_test.go` renders `samples/list-activities.json` and asserts
+- **activity_test.go** renders `samples/list-activities.json` and asserts
   exact table rows, plus pace/duration edge cases — no network calls.
-- `server_test.go` connects an MCP client over `mcp.NewInMemoryTransports()`
-  and asserts the `list_activities` tool advertises optional `limit`,
-  `startDate`, `endDate` arguments; also unit-tests `normalizedLimit()` and
-  `validate()`.
-- `garmin_test.go` unit-tests `activityQueryParams()` (notably: no `limit`
+- **server_test.go** connects an MCP client over `mcp.NewInMemoryTransports()`
+  and asserts both `list_activities` and `get_activity_streams` tools are
+  advertised; also unit-tests `normalizedLimit()` and `validate()` for
+  the activity list tool.
+- **garmin_test.go** unit-tests `activityQueryParams()` (notably: no `limit`
   param when the limit is omitted) — no network calls.
-- Never add tests that call Garmin — mock the HTTP client instead.
 
 ## Troubleshooting
 
