@@ -10,6 +10,7 @@ import (
 // Activity mirrors the fields of an object returned by the Garmin activity
 // list endpoint that are needed for the output table.
 type Activity struct {
+	ActivityID     int    `json:"activityId"`
 	ActivityName   string `json:"activityName"`
 	StartTimeLocal string `json:"startTimeLocal"`
 	ActivityType   struct {
@@ -72,12 +73,13 @@ func formatOptional(value float64, format string) string {
 func renderActivitiesTable(activities []Activity) string {
 	var sb strings.Builder
 
-	sb.WriteString("| Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |\n")
-	sb.WriteString("|---|---|---|---|---|---|---|---|---|---|\n")
+	sb.WriteString("| Activity ID | Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |\n")
+	sb.WriteString("|---|---|---|---|---|---|---|---|---|---|---|\n")
 
 	for _, a := range activities {
 		name := strings.ReplaceAll(a.ActivityName, "|", "\\|")
-		sb.WriteString(fmt.Sprintf("| %s | %s | %s | %.2f km | %s | %s | %s | %.0f m | %s | %s |\n",
+		sb.WriteString(fmt.Sprintf("| %d | %s | %s | %s | %.2f km | %s | %s | %s | %.0f m | %s | %s |\n",
+			a.ActivityID,
 			formatDate(a.StartTimeLocal),
 			name,
 			a.ActivityType.TypeKey,
