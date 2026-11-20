@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ const (
 	streamsTmpPrefix  = "garmin-activity-"
 	invalidUint32     = ^uint32(0)
 )
+
+var downloadClient = &http.Client{Timeout: 30 * time.Second}
 
 type getActivityStreamsArgs struct {
 	ActivityID    int `json:"activity_id" jsonschema:"Garmin Connect activity ID"`
@@ -68,7 +71,7 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 	}
 
 	endpoint := fmt.Sprintf(downloadEndpoint, args.ActivityID)
-	resp, err := makeAuthenticatedRequest(ctx, endpoint, token, nil)
+	resp, err := makeDownloadRequest(ctx, endpoint, token, nil, downloadClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("download activity %d: %w", args.ActivityID, err)
 	}
@@ -76,6 +79,7 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Download failed with status=%s and body=%s\n", resp.Status, string(body)))
 		return nil, nil, fmt.Errorf("download activity %d failed: %s (body: %s)", args.ActivityID, resp.Status, string(body))
 	}
 
@@ -86,10 +90,8 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
-		return nil, nil, fmt.Errorf("write temp file: %w", err)
-	}
+	dbgSize, _ := io.Copy(tmp, resp.Body)
+	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Downloaded %d bytes for activity %d\n", dbgSize, args.ActivityID))
 	tmp.Close()
 
 	data, err := os.ReadFile(tmpPath)
@@ -97,36 +99,60 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 		return nil, nil, fmt.Errorf("read temp file: %w", err)
 	}
 	fitBytes := data
-	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
+	os.Stderr.WriteString(fmt.Sprintf("DEBUG: fitBytes length = %d bytes\n", len(fitBytes)))
+
+	gzipMagic := []byte{0x1f, 0x8b}
+	zipMagic := []byte{0x50, 0x4b}
+
+	if bytes.HasPrefix(data, gzipMagic) {
+		os.Stderr.WriteString("DEBUG: Response appears to be gzip compressed, decompressing...\n")
+		gunzipped, err := gunzip(data)
+		if err != nil {
+			return nil, nil, fmt.Errorf("decompress fit file: %w", err)
+		}
+		fitBytes = gunzipped
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: After decompression, length=%d bytes\n", len(fitBytes)))
+	} else if bytes.HasPrefix(data, zipMagic) {
+		os.Stderr.WriteString("DEBUG: Response appears to be a ZIP archive\n")
 		fitBytes, err = readFitFromZip(data)
 		if err != nil {
 			return nil, nil, fmt.Errorf("extract fit from zip: %w", err)
 		}
+	} else {
+		os.Stderr.WriteString("DEBUG: Response is not gzip or ZIP (likely raw FIT), proceeding with decode...\n")
 	}
 
 	var rawRecords []recordSample
 	if len(fitBytes) > 0 {
 		dec := decoder.New(bytes.NewReader(fitBytes))
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: FIT decoder created, starting decode\n"))
 		for dec.Next() {
 			fit, err := dec.Decode()
 			if err != nil {
 				return nil, nil, fmt.Errorf("decode fit: %w", err)
 			}
+
 			for _, msg := range fit.Messages {
 				if msg.Num == 219 {
 					rs, ok := extractRecord(&msg)
 					if ok {
 						rawRecords = append(rawRecords, rs)
+						os.Stderr.WriteString(fmt.Sprintf("DEBUG: Extracted record at %s HR=%d Speed=%.1f Distance=%.0f\n", rs.Timestamp.Format(time.RFC3339), rs.HeartRate, rs.Speed, rs.Distance))
 					}
 				}
 			}
 		}
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Decoding complete, found %d record stream messages\n", len(rawRecords)))
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Checking for message Num 219 in FIT file...\n"))
+	} else {
+		os.Stderr.WriteString("DEBUG: No FIT bytes to decode\n")
 	}
 
 	if len(rawRecords) == 0 {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("No record stream found for activity %d.", args.ActivityID)}}}, nil, nil
 	}
 
+	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Found %d records to downsample\n", len(rawRecords)))
 	summary := downsampleRecords(rawRecords, sampleSecs, args.ActivityID)
 	text := renderStreamsMarkdown(&summary)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, summary, nil
@@ -164,6 +190,7 @@ func readFitFromZip(data []byte) ([]byte, error) {
 	if target == nil {
 		return nil, fmt.Errorf("zip archive contains no .fit file")
 	}
+	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Extracted FIT file from ZIP, length=%d bytes\n", len(target)))
 	return target, nil
 }
 
@@ -282,4 +309,44 @@ func renderStreamsMarkdown(s *streamSummary) string {
 	}
 	sb.WriteString("\nThe full downsampled series is also returned as structured JSON in the tool result.")
 	return sb.String()
+}
+
+func makeDownloadRequest(ctx context.Context, endpoint string, jwtToken string, headers http.Header, client *http.Client) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Accept", "application/json, application/xml, text/html, */*; q=0.8")
+	req.Header.Set("Referer", "https://connect.garmin.com/")
+	req.Header.Set("Origin", "https://connect.garmin.com")
+	if len(headers) > 0 {
+		for k, v := range headers {
+			req.Header[k] = v
+		}
+	}
+	return client.Do(req)
+}
+
+func gunzip(data []byte) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(reader); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
