@@ -27,7 +27,6 @@ const (
 	downloadEndpoint  = "https://personal.connectapi.garmin.com/download-service/files/activity/%d"
 	defaultSampleSecs = 60
 	maxSampleSecs     = 3600
-	streamsTmpPrefix  = "garmin-activity-"
 )
 
 var downloadClient = &http.Client{Timeout: 30 * time.Second}
@@ -40,23 +39,26 @@ type getActivityStreamsArgs struct {
 type streamPoint struct {
 	Timestamp string  `json:"timestamp"`
 	HeartRate int     `json:"heart_rate"`
+	Cadence   int     `json:"cadence_rpm,omitempty"`
 	Speed     float64 `json:"speed_mps"`
 	Distance  float64 `json:"distance_m"`
 	Elevation float64 `json:"elevation_m"`
 }
 
 type streamSummary struct {
-	ActivityID  int           `json:"activity_id"`
-	SampleSecs  int           `json:"sample_seconds"`
-	PointCount  int           `json:"point_count"`
-	Start       time.Time     `json:"start"`
-	End         time.Time     `json:"end"`
-	AvgHR       float64       `json:"avg_hr_bpm"`
-	MaxHR       int           `json:"max_hr_bpm"`
-	AvgSpeedMPS float64       `json:"avg_speed_mps"`
-	Distance    float64       `json:"distance_m"`
-	Elevation   float64       `json:"elevation_m"`
-	Points      []streamPoint `json:"points"`
+	ActivityID    int           `json:"activity_id"`
+	SampleSecs    int           `json:"sample_seconds"`
+	PointCount    int           `json:"point_count"`
+	Start         time.Time     `json:"start"`
+	End           time.Time     `json:"end"`
+	AvgHR         float64       `json:"avg_hr_bpm"`
+	MaxHR         int           `json:"max_hr_bpm"`
+	AvgSpeedMPS   float64       `json:"avg_speed_mps"`
+	Distance      float64       `json:"distance_m"`
+	Elevation     float64       `json:"elevation_m"`
+	AvgCadenceRPM float64       `json:"avg_cadence_rpm,omitempty"`
+	MaxCadenceRPM int           `json:"max_cadence_rpm,omitempty"`
+	Points        []streamPoint `json:"points"`
 }
 
 func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getActivityStreamsArgs) (*mcp.CallToolResult, any, error) {
@@ -152,6 +154,7 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 type recordSample struct {
 	Timestamp time.Time
 	HeartRate int
+	Cadence   int
 	Speed     float64
 	Distance  float64
 	Elevation float64
@@ -202,6 +205,16 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		hr = int(r.HeartRate)
 	}
 
+	// Cadence: field 7, uint8, units: rpm.
+	// In Garmin FIT protocol:
+	// - 0 (Uint8zInvalid) typically means "no cadence data" or field absent
+	// - Some devices may not report cadence at all (field value = 0)
+	// We treat 0 as missing/no cadence data.
+	cadence := 0
+	if r.Cadence != basetype.Uint8zInvalid {
+		cadence = int(r.Cadence)
+	}
+
 	// Prefer enhanced_altitude (field 253, scale 5, offset 500) over altitude (field 19);
 	// both scaled helpers return NaN when the field is absent or invalid.
 	elevation := 0.0
@@ -225,7 +238,7 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		distance = v
 	}
 
-	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Speed: speed, Distance: distance, Elevation: elevation}, true
+	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Cadence: cadence, Speed: speed, Distance: distance, Elevation: elevation}, true
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) streamSummary {
@@ -235,13 +248,19 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 
 	var points []streamPoint
 	var hrSum float64
+	var cadenceSum float64
 	maxHR := 0
+	maxCadence := 0
 
 	last := records[0]
-	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10})
+	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10})
 	hrSum += float64(last.HeartRate)
 	if last.HeartRate > maxHR {
 		maxHR = last.HeartRate
+	}
+	cadenceSum += float64(last.Cadence)
+	if last.Cadence > maxCadence {
+		maxCadence = last.Cadence
 	}
 
 	interval := time.Duration(sampleSecs) * time.Second
@@ -249,11 +268,15 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 
 	for _, r := range records[1:] {
 		if !r.Timestamp.Before(next) {
-			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10}
+			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10}
 			points = append(points, p)
 			hrSum += float64(r.HeartRate)
 			if r.HeartRate > maxHR {
 				maxHR = r.HeartRate
+			}
+			cadenceSum += float64(r.Cadence)
+			if r.Cadence > maxCadence {
+				maxCadence = r.Cadence
 			}
 			next = r.Timestamp.Add(interval)
 		}
@@ -272,7 +295,19 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 		avgSpeed = math.Round(distance/elapsed*100) / 100
 	}
 
-	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, Points: points}
+	// Calculate average cadence (only if we have valid cadence data, i.e., not all zeros)
+	validCadencePoints := 0
+	for _, p := range points {
+		if p.Cadence > 0 {
+			validCadencePoints++
+		}
+	}
+	avgCadence := 0.0
+	if validCadencePoints > 0 {
+		avgCadence = math.Round(cadenceSum/float64(validCadencePoints)*10) / 10
+	}
+
+	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, AvgCadenceRPM: avgCadence, MaxCadenceRPM: maxCadence, Points: points}
 }
 
 func renderStreamsMarkdown(s *streamSummary) string {
@@ -285,12 +320,20 @@ func renderStreamsMarkdown(s *streamSummary) string {
 	sb.WriteString(fmt.Sprintf("- **Samples:** %d (one every %ds)\n", s.PointCount, s.SampleSecs))
 	sb.WriteString(fmt.Sprintf("- **Period:** %s → %s\n", s.Start.Format(time.RFC3339), s.End.Format(time.RFC3339)))
 	sb.WriteString(fmt.Sprintf("- **Avg HR:** %.0f bpm | **Max HR:** %d bpm\n", s.AvgHR, s.MaxHR))
-	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation))
+	cadenceStr := ""
+	if s.AvgCadenceRPM > 0 {
+		cadenceStr = fmt.Sprintf(" | **Avg Cadence:** %.1f rpm | **Max Cadence:** %d rpm", s.AvgCadenceRPM, s.MaxCadenceRPM)
+	}
+	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m%s\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation, cadenceStr))
 	sb.WriteString("\n### Downsampled Records\n\n")
-	sb.WriteString("| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) | Altitude (m) |\n")
-	sb.WriteString("|---|---|---|---|---|\n")
+	sb.WriteString("| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) |\n")
+	sb.WriteString("|---|---|---|---|---|---|\n")
 	for _, p := range s.Points {
-		sb.WriteString(fmt.Sprintf("| %s | %d | %.3f | %.0f | %.0f |\n", p.Timestamp, p.HeartRate, p.Speed, p.Distance, p.Elevation))
+		cadenceCol := "n/a"
+		if p.Cadence > 0 {
+			cadenceCol = fmt.Sprintf("%d", p.Cadence)
+		}
+		sb.WriteString(fmt.Sprintf("| %s | %d | %s | %.3f | %.0f | %.0f |\n", p.Timestamp, p.HeartRate, cadenceCol, p.Speed, p.Distance, p.Elevation))
 	}
 	sb.WriteString("\nThe full downsampled series is also returned as structured JSON in the tool result.")
 	return sb.String()
@@ -313,13 +356,6 @@ func makeDownloadRequest(ctx context.Context, endpoint string, jwtToken string, 
 		}
 	}
 	return client.Do(req)
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func gunzip(data []byte) ([]byte, error) {

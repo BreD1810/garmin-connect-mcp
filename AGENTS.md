@@ -5,8 +5,8 @@
 Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
 Exposes two tools:
 - `list_activities`: fetches recent Garmin Connect activities as a markdown table
-- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude),
-  downsamples it for graphing (pace/HR/altitude), and returns a markdown summary + JSON data.
+- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence),
+  downsamples it for graphing (pace/HR/altitude/cadence), and returns a markdown summary + JSON data.
 
 - API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
 - JWT cached in memory for 24h (Garmin token lifetime), guarded by a mutex
@@ -19,7 +19,7 @@ garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
 ├── server.go             # MCP server + tool registration
 ├── garmin.go             # Garmin HTTP client: fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence)
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (SDK in-memory transports)
@@ -42,7 +42,7 @@ garmin-connect-mcp/
   returned as the handler's error, which the SDK turns into `isError: true`
   (tool execution error), not a protocol error.
 - `getActivityStreams(ctx, req, getActivityStreamsArgs)` — tool handler.
-  Downloads FIT file from Garmin Connect API, decodes record stream (including altitude),
+  Downloads FIT file from Garmin Connect API, decodes record stream (including altitude, cadence),
   downsamples records to one row every N seconds (default 60s), and returns
   a markdown summary with JSON structured data. Errors (missing activity, auth
   failure, decode errors) are returned as tool execution errors.
@@ -101,8 +101,8 @@ Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 
 `renderStreamsMarkdown(*streamSummary) string` returns a markdown summary with:
 - Header with activity ID
-- Statistics: sample count, period, avg/max HR, avg speed, distance, altitude
-- Markdown table of downsampled records (Time, HR, Speed, Distance, Altitude)
+- Statistics: sample count, period, avg/max HR, avg speed, distance, altitude, cadence
+- Markdown table of downsampled records (Time, HR, Cadence, Speed, Distance, Altitude)
 
 Summary distance is the **final cumulative record reading** (FIT record
 distance accumulates from activity start) — not a sum of sampled points.
@@ -126,6 +126,7 @@ The structured JSON result contains the full `[]streamPoint` slice.
 |-------|--------|--------|
 | Timestamp | record `timestamp` (field 253, FIT epoch) | ISO8601 UTC string; record dropped if absent or `0xFFFFFFFF` |
 | HeartRate | record `heart_rate` (field 3) | BPM, integer; `0` when absent or `0xFF` (no HR strap) |
+| Cadence | record `cadence` (field 7) | RPM, integer; `n/a` when absent or zero |
 | Speed | `enhanced_speed` (73) else `speed` (6), scale 1000 | m/s, rounded to 3 decimals; `0` when absent/invalid |
 | Distance | record `distance` (field 5), scale 100, cumulative | meters, rounded to 1 decimal; `0` when absent/invalid |
 | Altitude | `enhanced_altitude` (253) else `altitude` (19), scale 5 offset 500 | meters, rounded to 0 decimals; `0` when absent/invalid |
@@ -144,10 +145,13 @@ The structured JSON result contains the full `[]streamPoint` slice.
   "avg_speed_mps": float,
   "distance_m": float,
   "elevation_m": float,
+  "avg_cadence_rpm": float,
+  "max_cadence_rpm": int,
   "points": [
     {
       "timestamp": "ISO8601",
       "heart_rate": int,
+      "cadence_rpm": int,
       "speed_mps": float,
       "distance_m": float,
       "elevation_m": float
@@ -167,7 +171,7 @@ Functions by file:
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
 - **garmin_streams.go** — `getActivityStreams()` downloads FIT file,
   extracts record messages (`typedef.MesgNumRecord` = 20) via `mesgdef.NewRecord`,
-  which owns the field numbers and scales (timestamp=253, HR=3, speed=6 or
+  which owns the field numbers and scales (timestamp=253, HR=3, cadence=7, speed=6 or
   enhanced_speed=73 ÷1000, distance=5 ÷100, altitude=5 offset 500) and the
   invalid-value sentinels; downsamples by time interval, and renders the markdown
   summary. Altitude prefers enhanced_altitude (field 253) over altitude (field 19).

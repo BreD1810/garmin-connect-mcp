@@ -8,7 +8,7 @@ the JWT in memory, and serves two tools over stdio.
 ## Features
 
 - **`list_activities`**: Lists Garmin Connect activities as a markdown table, optionally filtered by date range
-- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude), downsamples to one row every N seconds, and returns a markdown summary with JSON data
+- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
@@ -49,7 +49,7 @@ returns a markdown summary with JSON structured data. The tool:
 
 - Downloads the activity from Garmin's download endpoint
 - Handles ZIP-extracted FIT files automatically
-- Decodes record messages (timestamp, heart rate, speed, distance, altitude)
+- Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude)
 - Downsamples records to one row every N seconds (default 60s)
 - Returns a markdown table of downsampled points plus JSON data
 
@@ -70,15 +70,16 @@ returns a markdown summary with JSON structured data. The tool:
 
 ### Downsampled Records
 
-| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) | Altitude (m) |
-|---|---|---|---|---|
-| 2026-11-17T18:00:00Z | 142 | 3.500 | 210 | 125 |
-| 2026-11-17T18:01:00Z | 148 | 3.520 | 215 | 126 |
-| ... | ... | ... | ... | ... |
+| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) |
+|---|---|---|---|---|---|
+| 2026-11-17T18:00:00Z | 142 | n/a | 3.500 | 210 | 125 |
+| 2026-11-17T18:01:00Z | 148 | 90 | 3.520 | 215 | 126 |
+| ... | ... | ... | ... | ... | ... |
 
 **Notes:**
 - **Altitude**: Shows current altitude at each sample point, sourced from FIT record data
 - **Data source**: Prefers enhanced altitude (field 253) over regular altitude (field 19)
+- **Cadence**: Shows cadence in RPM when available; `n/a` indicates no cadence sensor or zero value
 
 The full downsampled series is also returned as structured JSON in the tool result.
 ```
@@ -163,7 +164,8 @@ garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
 ├── server.go             # MCP server setup + tool registration
 ├── garmin.go             # Garmin HTTP client: activity fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence)
+├── garmin_streams_test.go # Unit tests for stream decoding with cadence support
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (in-memory transports)
