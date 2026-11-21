@@ -1,11 +1,11 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/muktihari/fit/kit/datetime"
-	"github.com/muktihari/fit/profile/basetype"
 	"github.com/muktihari/fit/profile/typedef"
 	"github.com/muktihari/fit/proto"
 )
@@ -69,34 +69,34 @@ func TestExtractRecordCyclingCadence(t *testing.T) {
 		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
 }
 
-// TestExtractRecordRunningPower tests that field 7 contains running power
-// (uint16) for running activities.
-func TestExtractRecordRunningPower(t *testing.T) {
+// TestExtractRecordGroundContactTime tests that ground contact time is extracted for running activities.
+func TestExtractRecordGroundContactTime(t *testing.T) {
 	ts := recordField(253, proto.Uint32(testTsRaw))
-	cases := []struct {
-		name        string
-		extra       []proto.Field
-		wantPower   int
-		wantCadence int
-	}{
-		{"valid power",
-			[]proto.Field{recordField(7, proto.Uint16(245))}, 245, 0},
-		{"high power",
-			[]proto.Field{recordField(7, proto.Uint16(380))}, 380, 0},
-		{"absent (no power data)",
-			nil, 0, 0},
-		{"invalid sentinel 0xFFFF",
-			[]proto.Field{recordField(7, proto.Uint16(basetype.Uint16Invalid))}, 0, 0},
+	gctVal := recordField(41, proto.Uint16(280)) // stance_time field 41, scale 10
+
+	fields := append([]proto.Field{ts}, gctVal)
+	rs, ok := extractRecord(recordMessage(fields...))
+	if !ok {
+		t.Fatal("extractRecord() ok = false, want true")
 	}
-	for _, c := range cases {
-		fields := append([]proto.Field{ts}, c.extra...)
-		rs, ok := extractRecord(recordMessage(fields...))
-		if !ok {
-			t.Fatalf("%s: extractRecord() ok = false, want true", c.name)
-		}
-		if rs.RunningPower != c.wantPower {
-			t.Errorf("%s: RunningPower = %d, want %d", c.name, rs.RunningPower, c.wantPower)
-		}
+
+	if rs.GroundContactTime != 28.0 {
+		t.Errorf("GroundContactTime = %v, want 28.0 (stance_time/10)", rs.GroundContactTime)
+	}
+}
+
+// TestExtractRecordNoGroundContactTime tests handling when ground contact time is not present.
+func TestExtractRecordNoGroundContactTime(t *testing.T) {
+	ts := recordField(253, proto.Uint32(testTsRaw))
+
+	fields := []proto.Field{ts}
+	rs, ok := extractRecord(recordMessage(fields...))
+	if !ok {
+		t.Fatal("extractRecord() ok = false, want true")
+	}
+
+	if rs.GroundContactTime != 0.0 {
+		t.Errorf("GroundContactTime = %v, want 0.0 (absent)", rs.GroundContactTime)
 	}
 }
 
@@ -153,6 +153,62 @@ func TestDownsampleRecordsZeroPower(t *testing.T) {
 	}
 	if s.MaxRunningPower != 0 {
 		t.Errorf("MaxRunningPower = %d, want 0 (all zeros)", s.MaxRunningPower)
+	}
+}
+
+// TestDownsampleRecordsGroundContactTime tests GCT handling in downsampled records for running activities.
+func TestDownsampleRecordsGroundContactTime(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 145, Cadence: 0, Speed: 3.5, Distance: 0, RunningPower: 220, GroundContactTime: 28.0},
+		{Timestamp: base.Add(time.Minute), HeartRate: 155, Cadence: 0, Speed: 3.7, Distance: 190, RunningPower: 240, GroundContactTime: 26.0},
+		{Timestamp: base.Add(2 * time.Minute), HeartRate: 165, Cadence: 0, Speed: 4.0, Distance: 380, RunningPower: 260, GroundContactTime: 25.0},
+	}
+
+	s := downsampleRecords(records, 60, 46)
+
+	if s.AvgGroundContactTime != math.Round((28.0+26.0+25.0)/float64(3)) {
+		t.Errorf("AvgGroundContactTime = %v, want %.1f (avg of all valid points)", s.AvgGroundContactTime, math.Round((28.0+26.0+25.0)/float64(3)))
+	}
+	if s.MaxGroundContactTime != 28 {
+		t.Errorf("MaxGroundContactTime = %d, want 28", s.MaxGroundContactTime)
+	}
+}
+
+// TestDownsampleRecordsMixedGroundContactTime tests handling when some points have GCT data and some don't.
+func TestDownsampleRecordsMixedGroundContactTime(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 150, Cadence: 0, Speed: 3.0, Distance: 0, RunningPower: 220, GroundContactTime: 28.0},
+		{Timestamp: base.Add(time.Minute), HeartRate: 160, Cadence: 0, Speed: 3.2, Distance: 190, RunningPower: 0, GroundContactTime: 0},
+		{Timestamp: base.Add(2 * time.Minute), HeartRate: 175, Cadence: 0, Speed: 3.5, Distance: 380, RunningPower: 260, GroundContactTime: 26.0},
+	}
+
+	s := downsampleRecords(records, 60, 47)
+
+	if s.AvgGroundContactTime != math.Round((28.0+26.0)/float64(2)) {
+		t.Errorf("AvgGroundContactTime = %v, want %.1f (avg of non-zero values only)", s.AvgGroundContactTime, math.Round((28.0+26.0)/float64(2)))
+	}
+	if s.MaxGroundContactTime != 28 {
+		t.Errorf("MaxGroundContactTime = %d, want 28", s.MaxGroundContactTime)
+	}
+}
+
+// TestDownsampleRecordsZeroGroundContactTime tests handling when all points have zero GCT.
+func TestDownsampleRecordsZeroGroundContactTime(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 150, Cadence: 0, Speed: 3.0, Distance: 0, RunningPower: 0, GroundContactTime: 0},
+		{Timestamp: base.Add(time.Minute), HeartRate: 160, Cadence: 0, Speed: 3.2, Distance: 190, RunningPower: 0, GroundContactTime: 0},
+	}
+
+	s := downsampleRecords(records, 60, 48)
+
+	if s.AvgGroundContactTime != 0.0 {
+		t.Errorf("AvgGroundContactTime = %v, want 0.0 (all zeros)", s.AvgGroundContactTime)
+	}
+	if s.MaxGroundContactTime != 0 {
+		t.Errorf("MaxGroundContactTime = %d, want 0 (all zeros)", s.MaxGroundContactTime)
 	}
 }
 

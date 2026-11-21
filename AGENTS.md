@@ -5,7 +5,7 @@
 Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
 Exposes two tools:
 - `list_activities`: fetches recent Garmin Connect activities as a markdown table
-- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence, vertical oscillation, **running power**),
+- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence, vertical oscillation, **running power**, and **ground contact time**),
   downsamples it for graphing (pace/HR/altitude/cadence/VO2), and returns a markdown summary + JSON data.
 
 - API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
@@ -19,7 +19,7 @@ garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
 ├── server.go             # MCP server + tool registration
 ├── garmin.go             # Garmin HTTP client: fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence, vertical oscillation)
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records (heart rate, speed, distance, altitude, cadence, vertical oscillation, running power, ground contact time)
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (SDK in-memory transports)
