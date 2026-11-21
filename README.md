@@ -56,12 +56,58 @@ returns a markdown summary with JSON structured data. The tool:
 - Handles ZIP-extracted FIT files automatically
 - Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude, vertical oscillation, running power, ground contact time)
 - Downsamples records to one row every N seconds (default 60s)
-- Returns a markdown table with timestamp, HR, cadence, speed, distance, altitude, running power and ground contact time plus JSON data
+- Returns a markdown table with configurable columns and JSON data
 
 | Argument | Type | Default | Description |
 |----------|------|---------|-------------|
 | `activity_id` | integer (required) | — | Garmin Connect activity ID |
 | `sample_seconds` | integer | 60 | Downsample interval in seconds; must be between 1 and 3600 |
+| `columns` | object (optional) | all columns | Filter which columns to include. See below for available fields |
+
+**Columns filter schema:**
+
+```json
+{
+  "timestamp": true,
+  "heart_rate": true,
+  "cadence": false,
+  "speed": true,
+  "distance": true,
+  "elevation": true,
+  "vertical_oscillation": false,
+  "running_power": false,
+  "ground_contact_time": false
+}
+```
+
+**Example with column selection:**
+
+```json
+{
+  "name": "get_activity_streams",
+  "arguments": {
+    "activity_id": 12345678,
+    "sample_seconds": 60,
+    "columns": {
+      "heart_rate": true,
+      "speed": true,
+      "distance": true,
+      "elevation": true
+    }
+  }
+}
+```n
+**Example without column selection (all columns):**
+
+```json
+{
+  "name": "get_activity_streams",
+  "arguments": {
+    "activity_id": 12345678,
+    "sample_seconds": 60
+  }
+}
+``` |
 
 **Example response:**
 

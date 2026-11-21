@@ -63,7 +63,7 @@ Input schemas are inferred from Go structs: a field is **required** unless its
 | Tool | Arguments | Description |
 |------|-----------|-------------|
 | list_activities | limit (optional), startDate, endDate | Fetch recent activities in a date range |
-| get_activity_streams | activity_id (required), sample_seconds (optional) | Download FIT file and return downsampled record stream with vertical oscillation (VO2) data |
+| get_activity_streams | activity_id (required), sample_seconds (optional), columns (optional) | Download FIT file and return downsampled record stream with vertical oscillation (VO2) data. Columns can be filtered via the `columns` argument to control which metrics appear in the output table.
 
 ## API
 
@@ -205,6 +205,24 @@ just smoke   # pipe initialize + tools/list through the built binary
 ```
 
 ### get_activity_streams
+
+```json
+{
+  "name": "get_activity_streams",
+  "arguments": {
+    "activity_id": 12345678,
+    "sample_seconds": 60,
+    "columns": {
+      "heart_rate": true,
+      "speed": true,
+      "distance": true,
+      "elevation": true
+    }
+  }
+}
+```
+
+Or omit the `columns` field entirely to get all available columns:
 
 ```json
 {

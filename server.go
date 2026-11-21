@@ -111,9 +111,9 @@ func newServer() *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "get_activity_streams",
 		Description: "Download a Garmin activity by ID and decode its record stream into downsampled " +
-			"time-series data for graphing pace and heart rate. Returns a markdown table with timestamp, " +
-			"heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power " +
-			"and ground contact time (ms). Results are returned both as text and structured JSON.",
+			"time-series data for graphing pace and heart rate. Returns a markdown table with configurable columns: " +
+			"timestamp, heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power " +
+			"and ground contact time (ms). Optionally filter columns via the 'columns' argument. Results are returned both as text and structured JSON.",
 	}, getActivityStreams)
 
 	return server

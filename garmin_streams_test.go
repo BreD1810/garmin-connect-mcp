@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,4 +268,155 @@ func TestDownsampleRecordsWithCadence(t *testing.T) {
 
 	t.Logf("downsampled summary: points=%d avgHR=%.1f avgSpeed=%.2f m/s",
 		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
+}
+
+// TestRenderStreamsMarkdownAllColumns tests rendering with all columns enabled (default).
+func TestRenderStreamsMarkdownAllColumns(t *testing.T) {
+	base := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
+		{Timestamp: base.Add(time.Minute), HeartRate: 145, Cadence: 85, Speed: 3.6, Distance: 210},
+	}
+
+	columns := columnSelector{
+		Timestamp:           true,
+		HeartRate:           true,
+		Cadence:             true,
+		Speed:               true,
+		Distance:            true,
+		Elevation:           true,
+		VerticalOscillation: true,
+		RunningPower:        true,
+		GroundContactTime:   true,
+	}
+
+	s := downsampleRecords(records, 60, 99)
+	output := renderStreamsMarkdown(&s, columns)
+
+	t.Logf("Full column output:\n%s\n", output)
+
+	// Verify all columns are present in header and data rows
+	if !strings.Contains(output, "| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) | Vertical Oscillation (mm) | Running Power (W) | GCT (ms) |") {
+		t.Errorf("Output missing expected header columns")
+	}
+
+	// Verify data rows contain all column values
+	if !strings.Contains(output, "| 2026-11-19T18:00:00Z | 140 | n/a | 3.500 | 105 |") {
+		t.Errorf("Output missing expected data row for first record")
+	}
+}
+
+// TestRenderStreamsMarkdownFilteredColumns tests rendering with specific column selection.
+func TestRenderStreamsMarkdownFilteredColumns(t *testing.T) {
+	base := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
+		{Timestamp: base.Add(time.Minute), HeartRate: 145, Cadence: 85, Speed: 3.6, Distance: 210},
+	}
+
+	columns := columnSelector{
+		HeartRate:           true,
+		Cadence:             true,
+		Speed:               true,
+		Distance:            true,
+		Elevation:           true,
+		Timestamp:           false,
+		VerticalOscillation: false,
+		RunningPower:        false,
+		GroundContactTime:   false,
+	}
+
+	s := downsampleRecords(records, 60, 100)
+	output := renderStreamsMarkdown(&s, columns)
+
+	t.Logf("Filtered column output:\n%s\n", output)
+
+	// Verify filtered header has only selected columns
+	if !strings.Contains(output, "| HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) |") {
+		t.Errorf("Output missing expected filtered header columns")
+	}
+
+	// Verify timestamp is NOT present in header
+	if strings.Contains(output, "Time (UTC)") {
+		t.Errorf("Output should not contain timestamp column when disabled")
+	}
+
+	// Verify data rows match filtered columns
+	expectedRow := "| 140 | n/a | 3.500 | 105 |"
+	if !strings.Contains(output, expectedRow) {
+		t.Errorf("Output missing expected data row without timestamp")
+	}
+}
+
+// TestRenderStreamsMarkdownMinimalColumns tests rendering with minimal column set.
+func TestRenderStreamsMarkdownMinimalColumns(t *testing.T) {
+	base := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
+	}
+
+	columns := columnSelector{
+		HeartRate:           true,
+		Speed:               true,
+		Distance:            true,
+		Timestamp:           false,
+		Cadence:             false,
+		Elevation:           false,
+		VerticalOscillation: false,
+		RunningPower:        false,
+		GroundContactTime:   false,
+	}
+
+	s := downsampleRecords(records, 60, 101)
+	output := renderStreamsMarkdown(&s, columns)
+
+	t.Logf("Minimal column output:\n%s\n", output)
+
+	// Verify header has only selected columns
+	if !strings.Contains(output, "| HR (bpm) | Speed (m/s) | Distance (m) |") {
+		t.Errorf("Output missing expected minimal header columns")
+	}
+
+	// Verify it does NOT contain other columns
+	for _, col := range []string{"Cadence", "Altitude", "Vertical Oscillation", "Running Power", "GCT"} {
+		if strings.Contains(output, col) {
+			t.Errorf("Output should not contain column %q when disabled", col)
+		}
+	}
+}
+
+// TestRenderStreamsMarkdownTimestampOnly tests rendering with only timestamp column.
+func TestRenderStreamsMarkdownTimestampOnly(t *testing.T) {
+	base := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
+	}
+
+	columns := columnSelector{
+		Timestamp:           true,
+		HeartRate:           false,
+		Cadence:             false,
+		Speed:               false,
+		Distance:            false,
+		Elevation:           false,
+		VerticalOscillation: false,
+		RunningPower:        false,
+		GroundContactTime:   false,
+	}
+
+	s := downsampleRecords(records, 60, 102)
+	output := renderStreamsMarkdown(&s, columns)
+
+	t.Logf("Timestamp-only output:\n%s\n", output)
+
+	// Verify header has only timestamp column
+	if !strings.Contains(output, "| Time (UTC) |") {
+		t.Errorf("Output should contain timestamp column")
+	}
+
+	// Verify data row contains only timestamp value
+	expectedRow := "| 2026-11-19T18:00:00Z"
+	if !strings.Contains(output, expectedRow) {
+		t.Errorf("Output should contain data row with only timestamp")
+	}
 }

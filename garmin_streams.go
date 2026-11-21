@@ -31,9 +31,24 @@ const (
 
 var downloadClient = &http.Client{Timeout: 30 * time.Second}
 
+// columnSelector defines which columns to include in the output table.
+// Omit this field entirely to get all columns by default.
+type columnSelector struct {
+	Timestamp           bool `json:"timestamp,omitempty" jsonschema:"include ISO8601 UTC timestamp in table"`
+	HeartRate           bool `json:"heart_rate,omitempty" jsonschema:"include heart rate (bpm)"`
+	Cadence             bool `json:"cadence,omitempty" jsonschema:"include cadence (rpm, n/a when absent)"`
+	Speed               bool `json:"speed,omitempty" jsonschema:"include speed (m/s)"`
+	Distance            bool `json:"distance,omitempty" jsonschema:"include distance (m)"`
+	Elevation           bool `json:"elevation,omitempty" jsonschema:"include altitude (m)"`
+	VerticalOscillation bool `json:"vertical_oscillation,omitempty" jsonschema:"include vertical oscillation (mm)"`
+	RunningPower        bool `json:"running_power,omitempty" jsonschema:"include running power (W, n/a when absent)"`
+	GroundContactTime   bool `json:"ground_contact_time,omitempty" jsonschema:"include ground contact time (ms, n/a when absent)"`
+}
+
 type getActivityStreamsArgs struct {
-	ActivityID    int `json:"activity_id" jsonschema:"Garmin Connect activity ID"`
-	SampleSeconds int `json:"sample_seconds,omitempty" jsonschema:"downsample every N seconds, default 60s"`
+	ActivityID    int            `json:"activity_id" jsonschema:"Garmin Connect activity ID"`
+	SampleSeconds int            `json:"sample_seconds,omitempty" jsonschema:"downsample every N seconds, default 60s"`
+	Columns       columnSelector `json:"columns,omitempty" jsonschema:"filter output columns; omit to include all: timestamp, heart_rate, cadence, speed, distance, elevation, vertical_oscillation, running_power, ground_contact_time"`
 }
 
 type streamPoint struct {
@@ -154,7 +169,7 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 
 	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Found %d records to downsample\n", len(rawRecords)))
 	summary := downsampleRecords(rawRecords, sampleSecs, args.ActivityID)
-	text := renderStreamsMarkdown(&summary)
+	text := renderStreamsMarkdown(&summary, args.Columns)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, summary, nil
 }
 
@@ -384,7 +399,8 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, AvgCadenceRPM: avgCadence, MaxCadenceRPM: maxCadence, AvgRunningPower: avgRunningPower, MaxRunningPower: maxRunningPower, AvgGroundContactTime: avgGCT, MaxGroundContactTime: maxGCT, Points: points}
 }
 
-func renderStreamsMarkdown(s *streamSummary) string {
+// renderStreamsMarkdown generates a markdown summary with optional column filtering.
+func renderStreamsMarkdown(s *streamSummary, columns columnSelector) string {
 	if len(s.Points) == 0 {
 		return fmt.Sprintf("## Activity %d — Stream Summary\n\nNo data points found.", s.ActivityID)
 	}
@@ -411,24 +427,119 @@ func renderStreamsMarkdown(s *streamSummary) string {
 		gctStr = fmt.Sprintf("\n- **Avg Ground Contact Time:** %.1f ms | **Max Ground Contact Time:** %d ms", s.AvgGroundContactTime, s.MaxGroundContactTime)
 	}
 	sb.WriteString(gctStr)
-	sb.WriteString("\n### Downsampled Records\n\n")
-	sb.WriteString("| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) | Running Power (W) | GCT (ms) |\n")
-	sb.WriteString("|---|---|---|---|---|---|---|---|\n")
-	for _, p := range s.Points {
-		cadenceCol := "n/a"
-		if p.Cadence > 0 {
-			cadenceCol = fmt.Sprintf("%d", p.Cadence)
-		}
-		powerCol := "n/a"
-		if p.RunningPower > 0 {
-			powerCol = fmt.Sprintf("%d", p.RunningPower)
-		}
-		gctCol := "n/a"
-		if p.GroundContactTime > 0 {
-			gctCol = fmt.Sprintf("%.0f", p.GroundContactTime)
-		}
-		sb.WriteString(fmt.Sprintf("| %s | %d | %s | %.3f | %.0f | %.0f | %s | %s |\n", p.Timestamp, p.HeartRate, cadenceCol, p.Speed, p.Distance, p.Elevation, powerCol, gctCol))
+
+	// Build dynamic header based on selected columns
+	colNames := make([]string, 0)
+	if columns.Timestamp {
+		colNames = append(colNames, "Time (UTC)")
 	}
+	if columns.HeartRate {
+		colNames = append(colNames, "HR (bpm)")
+	}
+	if columns.Cadence {
+		colNames = append(colNames, "Cadence (rpm)")
+	}
+	if columns.Speed {
+		colNames = append(colNames, "Speed (m/s)")
+	}
+	if columns.Distance {
+		colNames = append(colNames, "Distance (m)")
+	}
+	if columns.Elevation {
+		colNames = append(colNames, "Altitude (m)")
+	}
+	if columns.VerticalOscillation {
+		colNames = append(colNames, "Vertical Oscillation (mm)")
+	}
+	if columns.RunningPower {
+		colNames = append(colNames, "Running Power (W)")
+	}
+	if columns.GroundContactTime {
+		colNames = append(colNames, "GCT (ms)")
+	}
+
+	if len(colNames) == 0 {
+		return fmt.Sprintf("## Activity %d — Stream Summary\n\nNo data points found.", s.ActivityID)
+	}
+
+	sb.WriteString(fmt.Sprintf("\n### Downsampled Records\n\n| %s |\n", strings.Join(colNames, " | ")))
+	// Build each row with proper markdown table formatting: | col1 | col2 | ...
+	for _, p := range s.Points {
+		line := "|"
+		if columns.Timestamp {
+			line = line + " " + p.Timestamp
+		}
+		if columns.HeartRate {
+			if line == "" {
+				line = fmt.Sprintf("| %d", p.HeartRate)
+			} else {
+				line = fmt.Sprintf("%s | %d", line, p.HeartRate)
+			}
+		}
+		if columns.Cadence {
+			cadenceCol := "n/a"
+			if p.Cadence > 0 {
+				cadenceCol = fmt.Sprintf("%d", p.Cadence)
+			}
+			if line == "" {
+				line = cadenceCol
+			} else {
+				line = fmt.Sprintf("%s | %s", line, cadenceCol)
+			}
+		}
+		if columns.Speed {
+			if line == "" {
+				line = fmt.Sprintf("| %.3f", p.Speed)
+			} else {
+				line = fmt.Sprintf("%s | %.3f", line, p.Speed)
+			}
+		}
+		if columns.Distance {
+			if line == "" {
+				line = fmt.Sprintf("| %.0f", p.Distance)
+			} else {
+				line = fmt.Sprintf("%s | %.0f", line, p.Distance)
+			}
+		}
+		if columns.Elevation {
+			if line == "" {
+				line = fmt.Sprintf("| %.0f", p.Elevation)
+			} else {
+				line = fmt.Sprintf("%s | %.0f", line, p.Elevation)
+			}
+		}
+		if columns.VerticalOscillation {
+			if line == "" {
+				line = fmt.Sprintf("| %.0f", p.VerticalOscillation)
+			} else {
+				line = fmt.Sprintf("%s | %.0f", line, p.VerticalOscillation)
+			}
+		}
+		if columns.RunningPower {
+			powerCol := "n/a"
+			if p.RunningPower > 0 {
+				powerCol = fmt.Sprintf("%d", p.RunningPower)
+			}
+			if line == "" {
+				line = powerCol
+			} else {
+				line = fmt.Sprintf("%s | %s", line, powerCol)
+			}
+		}
+		if columns.GroundContactTime {
+			gctCol := "n/a"
+			if p.GroundContactTime > 0 {
+				gctCol = fmt.Sprintf("%.0f", p.GroundContactTime)
+			}
+			if line == "" {
+				line = gctCol
+			} else {
+				line = fmt.Sprintf("%s | %s", line, gctCol)
+			}
+		}
+		sb.WriteString(line + "\n")
+	}
+
 	sb.WriteString("\nThe full downsampled series is also returned as structured JSON in the tool result.")
 	return sb.String()
 }
