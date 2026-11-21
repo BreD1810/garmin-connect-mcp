@@ -17,7 +17,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/muktihari/fit/decoder"
-	"github.com/muktihari/fit/kit/datetime"
+	"github.com/muktihari/fit/profile/basetype"
+	"github.com/muktihari/fit/profile/mesgdef"
+	"github.com/muktihari/fit/profile/typedef"
 	"github.com/muktihari/fit/proto"
 )
 
@@ -26,7 +28,6 @@ const (
 	defaultSampleSecs = 60
 	maxSampleSecs     = 3600
 	streamsTmpPrefix  = "garmin-activity-"
-	invalidUint32     = ^uint32(0)
 )
 
 var downloadClient = &http.Client{Timeout: 30 * time.Second}
@@ -83,38 +84,27 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 		return nil, nil, fmt.Errorf("download activity %d failed: %s (body: %s)", args.ActivityID, resp.Status, string(body))
 	}
 
-	tmp, err := os.CreateTemp("", streamsTmpPrefix)
+	fitBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create temp file: %w", err)
+		return nil, nil, fmt.Errorf("read response body: %w", err)
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
 
-	dbgSize, _ := io.Copy(tmp, resp.Body)
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Downloaded %d bytes for activity %d\n", dbgSize, args.ActivityID))
-	tmp.Close()
-
-	data, err := os.ReadFile(tmpPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read temp file: %w", err)
-	}
-	fitBytes := data
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: fitBytes length = %d bytes\n", len(fitBytes)))
+	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Downloaded %d bytes for activity %d\n", len(fitBytes), args.ActivityID))
 
 	gzipMagic := []byte{0x1f, 0x8b}
-	zipMagic := []byte{0x50, 0x4b}
+	zipMagic := []byte{0x50, 0x4B}
 
-	if bytes.HasPrefix(data, gzipMagic) {
+	if bytes.HasPrefix(fitBytes, gzipMagic) {
 		os.Stderr.WriteString("DEBUG: Response appears to be gzip compressed, decompressing...\n")
-		gunzipped, err := gunzip(data)
+		gunzipped, err := gunzip(fitBytes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("decompress fit file: %w", err)
 		}
 		fitBytes = gunzipped
 		os.Stderr.WriteString(fmt.Sprintf("DEBUG: After decompression, length=%d bytes\n", len(fitBytes)))
-	} else if bytes.HasPrefix(data, zipMagic) {
+	} else if bytes.HasPrefix(fitBytes, zipMagic) {
 		os.Stderr.WriteString("DEBUG: Response appears to be a ZIP archive\n")
-		fitBytes, err = readFitFromZip(data)
+		fitBytes, err = readFitFromZip(fitBytes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("extract fit from zip: %w", err)
 		}
@@ -132,18 +122,17 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 				return nil, nil, fmt.Errorf("decode fit: %w", err)
 			}
 
-			for _, msg := range fit.Messages {
-				if msg.Num == 219 {
-					rs, ok := extractRecord(&msg)
-					if ok {
-						rawRecords = append(rawRecords, rs)
-						os.Stderr.WriteString(fmt.Sprintf("DEBUG: Extracted record at %s HR=%d Speed=%.1f Distance=%.0f\n", rs.Timestamp.Format(time.RFC3339), rs.HeartRate, rs.Speed, rs.Distance))
-					}
+			for i := range fit.Messages {
+				msg := &fit.Messages[i]
+				if msg.Num != typedef.MesgNumRecord {
+					continue
+				}
+				if rs, ok := extractRecord(msg); ok {
+					rawRecords = append(rawRecords, rs)
 				}
 			}
 		}
-		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Decoding complete, found %d record stream messages\n", len(rawRecords)))
-		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Checking for message Num 219 in FIT file...\n"))
+		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Decoding complete, found %d record stream messages (MesgNumRecord=%d)\n", len(rawRecords), typedef.MesgNumRecord))
 	} else {
 		os.Stderr.WriteString("DEBUG: No FIT bytes to decode\n")
 	}
@@ -194,60 +183,37 @@ func readFitFromZip(data []byte) ([]byte, error) {
 	return target, nil
 }
 
+// extractRecord converts a FIT record message (typedef.MesgNumRecord) into a
+// recordSample using the generated mesgdef.Record decoder, which owns the
+// profile's field numbers, scales, and invalid-value sentinels.
+// It returns false only when the message has no usable timestamp.
 func extractRecord(mesg *proto.Message) (recordSample, bool) {
-	v := mesg.FieldValueByNum(18)
-	if v.Type() == 0 {
+	r := mesgdef.NewRecord(mesg)
+	if r.Timestamp.IsZero() {
+		// Absent or 0xFFFFFFFF timestamp; datetime.ToTime maps both to zero time.
 		return recordSample{}, false
 	}
-	tsRaw, _ := v.Any().(uint32)
-	if tsRaw == invalidUint32 {
-		return recordSample{}, false
-	}
-	ts := datetime.ToTime(tsRaw)
 
 	hr := 0
-	if v := mesg.FieldValueByNum(10); v.Type() != 0 {
-		switch x := v.Any().(type) {
-		case uint8:
-			hr = int(x)
-		case int16:
-			hr = int(x)
-		case uint16:
-			hr = int(x)
-		case int32:
-			hr = int(x)
-		}
+	if r.HeartRate != basetype.Uint8Invalid {
+		hr = int(r.HeartRate)
 	}
 
+	// Prefer enhanced_speed (field 73, scale 1000) over speed (field 6, scale 1000);
+	// both scaled helpers return NaN when the field is absent or invalid.
 	speed := 0.0
-	if v := mesg.FieldValueByNum(25); v.Type() != 0 {
-		switch x := v.Any().(type) {
-		case uint32:
-			speed = float64(x) / 1000.0
-		case int32:
-			speed = float64(x) / 1000.0
-		case float32:
-			speed = float64(x)
-		case float64:
-			speed = x
-		}
+	if v := r.EnhancedSpeedScaled(); !math.IsNaN(v) {
+		speed = v
+	} else if v := r.SpeedScaled(); !math.IsNaN(v) {
+		speed = v
 	}
 
 	distance := 0.0
-	if v := mesg.FieldValueByNum(2); v.Type() != 0 {
-		switch x := v.Any().(type) {
-		case uint32:
-			distance = float64(x)
-		case int32:
-			distance = float64(x)
-		case float32:
-			distance = float64(x)
-		case float64:
-			distance = x
-		}
+	if v := r.DistanceScaled(); !math.IsNaN(v) {
+		distance = v
 	}
 
-	return recordSample{Timestamp: ts, HeartRate: hr, Speed: speed, Distance: distance}, true
+	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Speed: speed, Distance: distance}, true
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) streamSummary {
@@ -258,7 +224,6 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	var points []streamPoint
 	var hrSum float64
 	maxHR := 0
-	totalDistance := 0.0
 
 	last := records[0]
 	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10})
@@ -266,7 +231,6 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	if last.HeartRate > maxHR {
 		maxHR = last.HeartRate
 	}
-	totalDistance += last.Distance
 
 	interval := time.Duration(sampleSecs) * time.Second
 	next := last.Timestamp.Add(interval)
@@ -279,7 +243,6 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 			if r.HeartRate > maxHR {
 				maxHR = r.HeartRate
 			}
-			totalDistance += r.Distance
 			next = r.Timestamp.Add(interval)
 		}
 	}
@@ -287,7 +250,16 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	startTime := records[0].Timestamp
 	endTime := records[len(records)-1].Timestamp
 
-	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: math.Round(totalDistance / endTime.Sub(startTime).Seconds()), Distance: math.Round(totalDistance*10) / 10, Points: points}
+	// FIT record distance is cumulative from the activity start, so the total
+	// is the final value — not a sum of the sampled cumulative readings.
+	distance := records[len(records)-1].Distance
+	elapsed := endTime.Sub(startTime).Seconds()
+	avgSpeed := 0.0
+	if elapsed > 0 {
+		avgSpeed = math.Round(distance/elapsed*100) / 100
+	}
+
+	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Points: points}
 }
 
 func renderStreamsMarkdown(s *streamSummary) string {
@@ -330,6 +302,13 @@ func makeDownloadRequest(ctx context.Context, endpoint string, jwtToken string, 
 	return client.Do(req)
 }
 
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func gunzip(data []byte) ([]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -342,11 +321,4 @@ func gunzip(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
