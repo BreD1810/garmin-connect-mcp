@@ -104,6 +104,10 @@ Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 - Statistics: sample count, period, avg/max HR, avg speed, distance
 - Markdown table of downsampled records (Time, HR, Speed, Distance)
 
+Summary distance is the **final cumulative record reading** (FIT record
+distance accumulates from activity start) — not a sum of sampled points.
+Avg speed = distance ÷ elapsed seconds (`0` when elapsed is 0).
+
 The structured JSON result contains the full `[]streamPoint` slice.
 
 | Field | Source | Format |
@@ -120,10 +124,10 @@ The structured JSON result contains the full `[]streamPoint` slice.
 
 | Field | Source | Format |
 |-------|--------|--------|
-| Timestamp | `startTimeLocal` | ISO8601 UTC string |
-| HeartRate | FIT heart rate record | BPM, integer |
-| Speed | Enhanced speed field | m/s, rounded to 3 decimals |
-| Distance | FIT distance field | meters, rounded to 1 decimal |
+| Timestamp | record `timestamp` (field 253, FIT epoch) | ISO8601 UTC string; record dropped if absent or `0xFFFFFFFF` |
+| HeartRate | record `heart_rate` (field 3) | BPM, integer; `0` when absent or `0xFF` (no HR strap) |
+| Speed | `enhanced_speed` (73) else `speed` (6), scale 1000 | m/s, rounded to 3 decimals; `0` when absent/invalid |
+| Distance | record `distance` (field 5), scale 100, cumulative | meters, rounded to 1 decimal; `0` when absent/invalid |
 
 ### streamSummary Schema
 
@@ -159,9 +163,14 @@ Functions by file:
   `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
 - **garmin_streams.go** — `getActivityStreams()` downloads FIT file,
-  extracts record messages (num 219), decodes fields via field numbers
-  (timestamp=18, HR=10, speed=25, distance=2), downsamples by time interval,
-  and renders the markdown summary.
+  extracts record messages (`typedef.MesgNumRecord` = 20) via `mesgdef.NewRecord`,
+  which owns the field numbers and scales (timestamp=253, HR=3, speed=6 or
+  enhanced_speed=73 ÷1000, distance=5 ÷100) and the invalid-value sentinels;
+  downsamples by time interval, and renders the markdown summary.
+  **Gotcha:** `MesgNumHr` (132) is *not* the heart-rate data for this tool —
+  it is raw chest-strap beat arrays with no speed/distance, and appears
+  0 times in real Garmin activity files. Filtering on it (or on the
+  non-existent message 219, as older code did) finds no records.
 - **activity.go** — `renderActivitiesTable([]Activity) string` (header,
   separator, one row per activity; escapes `|` in names), plus
   `formatDuration`, `formatPace`, `formatDate`, `formatOptional` (see table
@@ -242,6 +251,10 @@ tool failures; `main()` exits 1 only if the transport itself fails.
   the activity list tool.
 - **garmin_test.go** unit-tests `activityQueryParams()` (notably: no `limit`
   param when the limit is omitted) — no network calls.
+- **garmin_streams_test.go** unit-tests `extractRecord()` with synthetic
+  `proto.Message` fixtures (scale math, enhanced_speed preference, absent /
+  invalid HR and timestamp sentinels) and `downsampleRecords()` (cumulative
+  distance, avg speed, zero-elapsed guard) — no network calls.
 
 ## Troubleshooting
 
