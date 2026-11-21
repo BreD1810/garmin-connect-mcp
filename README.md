@@ -8,7 +8,7 @@ the JWT in memory, and serves two tools over stdio.
 ## Features
 
 - **`list_activities`**: Lists Garmin Connect activities as a markdown table, optionally filtered by date range
-- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence), downsamples to one row every N seconds, and returns a markdown summary with JSON data
+- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence, vertical oscillation), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
@@ -49,7 +49,7 @@ returns a markdown summary with JSON structured data. The tool:
 
 - Downloads the activity from Garmin's download endpoint
 - Handles ZIP-extracted FIT files automatically
-- Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude)
+- Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude, vertical oscillation)
 - Downsamples records to one row every N seconds (default 60s)
 - Returns a markdown table of downsampled points plus JSON data
 

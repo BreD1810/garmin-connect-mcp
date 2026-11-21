@@ -5,8 +5,8 @@
 Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
 Exposes two tools:
 - `list_activities`: fetches recent Garmin Connect activities as a markdown table
-- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence),
-  downsamples it for graphing (pace/HR/altitude/cadence), and returns a markdown summary + JSON data.
+- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence, vertical oscillation),
+  downsamples it for graphing (pace/HR/altitude/cadence/VO2), and returns a markdown summary + JSON data.
 
 - API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
 - JWT cached in memory for 24h (Garmin token lifetime), guarded by a mutex
@@ -19,7 +19,7 @@ garmin-connect-mcp/
 ├── main.go               # Entry point: signal handling + server.Run
 ├── server.go             # MCP server + tool registration
 ├── garmin.go             # Garmin HTTP client: fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence)
+├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence, vertical oscillation)
 ├── token.go              # API key loading + JWT fetch/cache
 ├── activity.go           # Activity type, formatters, markdown table
 ├── server_test.go        # Integration tests (SDK in-memory transports)
@@ -63,7 +63,7 @@ Input schemas are inferred from Go structs: a field is **required** unless its
 | Tool | Arguments | Description |
 |------|-----------|-------------|
 | list_activities | limit (optional), startDate, endDate | Fetch recent activities in a date range |
-| get_activity_streams | activity_id (required), sample_seconds (optional) | Download FIT file and return downsampled record stream |
+| get_activity_streams | activity_id (required), sample_seconds (optional) | Download FIT file and return downsampled record stream with vertical oscillation (VO2) data |
 
 ## API
 
@@ -101,8 +101,8 @@ Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
 
 `renderStreamsMarkdown(*streamSummary) string` returns a markdown summary with:
 - Header with activity ID
-- Statistics: sample count, period, avg/max HR, avg speed, distance, altitude, cadence
-- Markdown table of downsampled records (Time, HR, Cadence, Speed, Distance, Altitude)
+- Statistics: sample count, period, avg/max HR, avg speed, distance, altitude, cadence, VO2
+- Markdown table of downsampled records (Time, HR, Cadence, Speed, Distance, Altitude, VO2)
 
 Summary distance is the **final cumulative record reading** (FIT record
 distance accumulates from activity start) — not a sum of sampled points.
@@ -130,6 +130,7 @@ The structured JSON result contains the full `[]streamPoint` slice.
 | Speed | `enhanced_speed` (73) else `speed` (6), scale 1000 | m/s, rounded to 3 decimals; `0` when absent/invalid |
 | Distance | record `distance` (field 5), scale 100, cumulative | meters, rounded to 1 decimal; `0` when absent/invalid |
 | Altitude | `enhanced_altitude` (253) else `altitude` (19), scale 5 offset 500 | meters, rounded to 0 decimals; `0` when absent/invalid |
+| Vertical Oscillation | record `vertical_oscillation` (field 254, scale 10) | mm, rounded to 0 decimals; `0` when absent/invalid |
 
 ### streamSummary Schema
 
@@ -154,7 +155,8 @@ The structured JSON result contains the full `[]streamPoint` slice.
       "cadence_rpm": int,
       "speed_mps": float,
       "distance_m": float,
-      "elevation_m": float
+      "elevation_m": float,
+      "vertical_oscillation_mm": float
     }
   ]
 }

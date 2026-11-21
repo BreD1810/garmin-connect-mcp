@@ -37,12 +37,13 @@ type getActivityStreamsArgs struct {
 }
 
 type streamPoint struct {
-	Timestamp string  `json:"timestamp"`
-	HeartRate int     `json:"heart_rate"`
-	Cadence   int     `json:"cadence_rpm,omitempty"`
-	Speed     float64 `json:"speed_mps"`
-	Distance  float64 `json:"distance_m"`
-	Elevation float64 `json:"elevation_m"`
+	Timestamp           string  `json:"timestamp"`
+	HeartRate           int     `json:"heart_rate"`
+	Cadence             int     `json:"cadence_rpm,omitempty"`
+	Speed               float64 `json:"speed_mps"`
+	Distance            float64 `json:"distance_m"`
+	Elevation           float64 `json:"elevation_m"`
+	VerticalOscillation float64 `json:"vertical_oscillation_mm"`
 }
 
 type streamSummary struct {
@@ -152,12 +153,13 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 }
 
 type recordSample struct {
-	Timestamp time.Time
-	HeartRate int
-	Cadence   int
-	Speed     float64
-	Distance  float64
-	Elevation float64
+	Timestamp           time.Time
+	HeartRate           int
+	Cadence             int
+	Speed               float64
+	Distance            float64
+	Elevation           float64
+	VerticalOscillation float64
 }
 
 func readFitFromZip(data []byte) ([]byte, error) {
@@ -238,7 +240,13 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		distance = v
 	}
 
-	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Cadence: cadence, Speed: speed, Distance: distance, Elevation: elevation}, true
+	// Vertical oscillation (field 254, scale 10, units: mm)
+	verticalOscillation := 0.0
+	if v := r.VerticalOscillationScaled(); !math.IsNaN(v) {
+		verticalOscillation = v
+	}
+
+	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Cadence: cadence, Speed: speed, Distance: distance, Elevation: elevation, VerticalOscillation: verticalOscillation}, true
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) streamSummary {
@@ -253,7 +261,7 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	maxCadence := 0
 
 	last := records[0]
-	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10})
+	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10, VerticalOscillation: math.Round(last.VerticalOscillation*10) / 10})
 	hrSum += float64(last.HeartRate)
 	if last.HeartRate > maxHR {
 		maxHR = last.HeartRate
@@ -268,7 +276,7 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 
 	for _, r := range records[1:] {
 		if !r.Timestamp.Before(next) {
-			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10}
+			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10, VerticalOscillation: math.Round(r.VerticalOscillation*10) / 10}
 			points = append(points, p)
 			hrSum += float64(r.HeartRate)
 			if r.HeartRate > maxHR {
