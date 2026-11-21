@@ -8,7 +8,7 @@ the JWT in memory, and serves two tools over stdio.
 ## Features
 
 - **`list_activities`**: Lists Garmin Connect activities as a markdown table, optionally filtered by date range
-- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance), downsamples to one row every N seconds, and returns a markdown summary with JSON data
+- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
@@ -49,7 +49,7 @@ returns a markdown summary with JSON structured data. The tool:
 
 - Downloads the activity from Garmin's download endpoint
 - Handles ZIP-extracted FIT files automatically
-- Decodes record messages (timestamp, heart rate, speed, distance)
+- Decodes record messages (timestamp, heart rate, speed, distance, altitude)
 - Downsamples records to one row every N seconds (default 60s)
 - Returns a markdown table of downsampled points plus JSON data
 
@@ -66,15 +66,19 @@ returns a markdown summary with JSON structured data. The tool:
 - **Samples:** 144 (one every 60s)
 - **Period:** 2026-11-17T18:00:00Z → 2026-11-17T20:00:00Z
 - **Avg HR:** 145 bpm | **Max HR:** 189 bpm
-- **Avg Speed:** 3.45 m/s | **Distance:** 4.82 km
+- **Avg Speed:** 3.45 m/s | **Distance:** 4.82 km | **Elevation:** 127 m
 
 ### Downsampled Records
 
-| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) |
-|---|---|---|---|
-| 2026-11-17T18:00:00Z | 142 | 3.500 | 210 |
-| 2026-11-17T18:01:00Z | 148 | 3.520 | 215 |
-| ... | ... | ... | ... |
+| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) | Altitude (m) |
+|---|---|---|---|---|
+| 2026-11-17T18:00:00Z | 142 | 3.500 | 210 | 125 |
+| 2026-11-17T18:01:00Z | 148 | 3.520 | 215 | 126 |
+| ... | ... | ... | ... | ... |
+
+**Notes:**
+- **Altitude**: Shows current altitude at each sample point, sourced from FIT record data
+- **Data source**: Prefers enhanced altitude (field 253) over regular altitude (field 19)
 
 The full downsampled series is also returned as structured JSON in the tool result.
 ```

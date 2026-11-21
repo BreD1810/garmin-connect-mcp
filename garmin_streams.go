@@ -42,6 +42,7 @@ type streamPoint struct {
 	HeartRate int     `json:"heart_rate"`
 	Speed     float64 `json:"speed_mps"`
 	Distance  float64 `json:"distance_m"`
+	Elevation float64 `json:"elevation_m"`
 }
 
 type streamSummary struct {
@@ -54,6 +55,7 @@ type streamSummary struct {
 	MaxHR       int           `json:"max_hr_bpm"`
 	AvgSpeedMPS float64       `json:"avg_speed_mps"`
 	Distance    float64       `json:"distance_m"`
+	Elevation   float64       `json:"elevation_m"`
 	Points      []streamPoint `json:"points"`
 }
 
@@ -152,6 +154,7 @@ type recordSample struct {
 	HeartRate int
 	Speed     float64
 	Distance  float64
+	Elevation float64
 }
 
 func readFitFromZip(data []byte) ([]byte, error) {
@@ -199,6 +202,15 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		hr = int(r.HeartRate)
 	}
 
+	// Prefer enhanced_altitude (field 253, scale 5, offset 500) over altitude (field 19);
+	// both scaled helpers return NaN when the field is absent or invalid.
+	elevation := 0.0
+	if v := r.EnhancedAltitudeScaled(); !math.IsNaN(v) {
+		elevation = v
+	} else if v := r.AltitudeScaled(); !math.IsNaN(v) {
+		elevation = v
+	}
+
 	// Prefer enhanced_speed (field 73, scale 1000) over speed (field 6, scale 1000);
 	// both scaled helpers return NaN when the field is absent or invalid.
 	speed := 0.0
@@ -213,7 +225,7 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		distance = v
 	}
 
-	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Speed: speed, Distance: distance}, true
+	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Speed: speed, Distance: distance, Elevation: elevation}, true
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) streamSummary {
@@ -253,13 +265,14 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	// FIT record distance is cumulative from the activity start, so the total
 	// is the final value — not a sum of the sampled cumulative readings.
 	distance := records[len(records)-1].Distance
+	elevation := records[len(records)-1].Elevation
 	elapsed := endTime.Sub(startTime).Seconds()
 	avgSpeed := 0.0
 	if elapsed > 0 {
 		avgSpeed = math.Round(distance/elapsed*100) / 100
 	}
 
-	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Points: points}
+	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, Points: points}
 }
 
 func renderStreamsMarkdown(s *streamSummary) string {
@@ -272,12 +285,12 @@ func renderStreamsMarkdown(s *streamSummary) string {
 	sb.WriteString(fmt.Sprintf("- **Samples:** %d (one every %ds)\n", s.PointCount, s.SampleSecs))
 	sb.WriteString(fmt.Sprintf("- **Period:** %s → %s\n", s.Start.Format(time.RFC3339), s.End.Format(time.RFC3339)))
 	sb.WriteString(fmt.Sprintf("- **Avg HR:** %.0f bpm | **Max HR:** %d bpm\n", s.AvgHR, s.MaxHR))
-	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km\n", s.AvgSpeedMPS, s.Distance/1000.0))
+	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation))
 	sb.WriteString("\n### Downsampled Records\n\n")
-	sb.WriteString("| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) |\n")
-	sb.WriteString("|---|---|---|---|\n")
+	sb.WriteString("| Time (UTC) | HR (bpm) | Speed (m/s) | Distance (m) | Altitude (m) |\n")
+	sb.WriteString("|---|---|---|---|---|\n")
 	for _, p := range s.Points {
-		sb.WriteString(fmt.Sprintf("| %s | %d | %.3f | %.0f |\n", p.Timestamp, p.HeartRate, p.Speed, p.Distance))
+		sb.WriteString(fmt.Sprintf("| %s | %d | %.3f | %.0f | %.0f |\n", p.Timestamp, p.HeartRate, p.Speed, p.Distance, p.Elevation))
 	}
 	sb.WriteString("\nThe full downsampled series is also returned as structured JSON in the tool result.")
 	return sb.String()
