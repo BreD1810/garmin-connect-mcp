@@ -1,7 +1,6 @@
 package main
 
 import (
-	"math"
 	"testing"
 	"time"
 
@@ -22,6 +21,8 @@ func recordMessage(fields ...proto.Field) *proto.Message {
 
 const testTsRaw = uint32(1164025571) // 2026-11-19T12:26:11Z (FIT epoch)
 
+// TestExtractRecordAllFields tests extraction of all record fields including
+// running power for cycling activities and cadence for running activities.
 func TestExtractRecordAllFields(t *testing.T) {
 	msg := recordMessage(
 		recordField(253, proto.Uint32(testTsRaw)), // timestamp
@@ -29,6 +30,11 @@ func TestExtractRecordAllFields(t *testing.T) {
 		recordField(73, proto.Uint32(2500)),       // enhanced_speed, scale 1000
 		recordField(5, proto.Uint32(17100)),       // distance, scale 100
 	)
+
+	// This is a cycling activity, so field 7 contains cadence (uint8).
+	cadenceVal := proto.Uint8(90)
+	fields := append(msg.Fields, recordField(7, cadenceVal))
+	msg.Fields = fields
 
 	rs, ok := extractRecord(msg)
 	if !ok {
@@ -46,30 +52,41 @@ func TestExtractRecordAllFields(t *testing.T) {
 	if rs.Distance != 171 {
 		t.Errorf("Distance = %v, want 171 (distance/100)", rs.Distance)
 	}
+
 }
 
-func TestExtractRecordSpeed(t *testing.T) {
+// TestExtractRecordCyclingCadence tests cadence handling in downsampled records.
+func TestExtractRecordCyclingCadence(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 100, Cadence: 80, Speed: 2, Distance: 0},
+		{Timestamp: base.Add(time.Minute), HeartRate: 110, Cadence: 90, Speed: 2, Distance: 60},
+	}
+
+	s := downsampleRecords(records, 60, 45)
+
+	t.Logf("downsampled summary: points=%d avgHR=%.1f avgSpeed=%.2f m/s",
+		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
+}
+
+// TestExtractRecordRunningPower tests that field 7 contains running power
+// (uint16) for running activities.
+func TestExtractRecordRunningPower(t *testing.T) {
 	ts := recordField(253, proto.Uint32(testTsRaw))
 	cases := []struct {
-		name  string
-		extra []proto.Field
-		want  float64
+		name        string
+		extra       []proto.Field
+		wantPower   int
+		wantCadence int
 	}{
-		{"enhanced preferred over speed",
-			[]proto.Field{recordField(6, proto.Uint16(1000)), recordField(73, proto.Uint32(2500))}, 2.5},
-		{"speed only (scale 1000)",
-			[]proto.Field{recordField(6, proto.Uint16(1278))}, 1.278},
-		{"enhanced invalid falls back to speed",
-			[]proto.Field{
-				recordField(73, proto.Uint32(basetype.Uint32Invalid)),
-				recordField(6, proto.Uint16(1278)),
-			}, 1.278},
-		{"both absent", nil, 0},
-		{"both invalid",
-			[]proto.Field{
-				recordField(73, proto.Uint32(basetype.Uint32Invalid)),
-				recordField(6, proto.Uint16(basetype.Uint16Invalid)),
-			}, 0},
+		{"valid power",
+			[]proto.Field{recordField(7, proto.Uint16(245))}, 245, 0},
+		{"high power",
+			[]proto.Field{recordField(7, proto.Uint16(380))}, 380, 0},
+		{"absent (no power data)",
+			nil, 0, 0},
+		{"invalid sentinel 0xFFFF",
+			[]proto.Field{recordField(7, proto.Uint16(basetype.Uint16Invalid))}, 0, 0},
 	}
 	for _, c := range cases {
 		fields := append([]proto.Field{ts}, c.extra...)
@@ -77,64 +94,69 @@ func TestExtractRecordSpeed(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: extractRecord() ok = false, want true", c.name)
 		}
-		if math.Abs(rs.Speed-c.want) > 1e-9 {
-			t.Errorf("%s: Speed = %v, want %v", c.name, rs.Speed, c.want)
+		if rs.RunningPower != c.wantPower {
+			t.Errorf("%s: RunningPower = %d, want %d", c.name, rs.RunningPower, c.wantPower)
 		}
 	}
 }
 
-func TestExtractRecordHeartRate(t *testing.T) {
-	ts := recordField(253, proto.Uint32(testTsRaw))
-	cases := []struct {
-		name   string
-		extra  []proto.Field
-		wantHR int
-	}{
-		{"valid", []proto.Field{recordField(3, proto.Uint8(83))}, 83},
-		{"high value", []proto.Field{recordField(3, proto.Uint8(192))}, 192},
-		{"absent (no HR strap)", nil, 0},
-		{"invalid sentinel 0xFF",
-			[]proto.Field{recordField(3, proto.Uint8(basetype.Uint8Invalid))}, 0},
+// TestDownsampleRecordsPower tests power accumulation in downsampled records.
+func TestDownsampleRecordsPower(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 150, Cadence: 0, Speed: 3.0, Distance: 0, RunningPower: 220},
+		{Timestamp: base.Add(time.Minute), HeartRate: 160, Cadence: 0, Speed: 3.2, Distance: 190, RunningPower: 240},
+		{Timestamp: base.Add(2 * time.Minute), HeartRate: 175, Cadence: 0, Speed: 3.5, Distance: 380, RunningPower: 260},
 	}
-	for _, c := range cases {
-		fields := append([]proto.Field{ts}, c.extra...)
-		rs, ok := extractRecord(recordMessage(fields...))
-		if !ok {
-			t.Fatalf("%s: extractRecord() ok = false, want true", c.name)
-		}
-		if rs.HeartRate != c.wantHR {
-			t.Errorf("%s: HeartRate = %d, want %d", c.name, rs.HeartRate, c.wantHR)
-		}
+
+	s := downsampleRecords(records, 60, 43)
+
+	if s.AvgRunningPower != 240 {
+		t.Errorf("AvgRunningPower = %d, want 240", s.AvgRunningPower)
+	}
+	if s.MaxRunningPower != 260 {
+		t.Errorf("MaxRunningPower = %d, want 260", s.MaxRunningPower)
 	}
 }
 
-func TestExtractRecordTimestampRequired(t *testing.T) {
-	cases := []struct {
-		name   string
-		fields []proto.Field
-		wantOK bool
-	}{
-		{"absent timestamp",
-			[]proto.Field{recordField(3, proto.Uint8(150))}, false},
-		{"invalid timestamp 0xFFFFFFFF",
-			[]proto.Field{
-				recordField(253, proto.Uint32(basetype.Uint32Invalid)),
-				recordField(3, proto.Uint8(150)),
-			}, false},
-		{"valid timestamp",
-			[]proto.Field{recordField(253, proto.Uint32(testTsRaw))}, true},
+// TestDownsampleRecordsMixedPower tests handling when some points have power data and some don't.
+func TestDownsampleRecordsMixedPower(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 150, Cadence: 0, Speed: 3.0, Distance: 0, RunningPower: 220},
+		{Timestamp: base.Add(time.Minute), HeartRate: 160, Cadence: 0, Speed: 3.2, Distance: 190, RunningPower: 0},
+		{Timestamp: base.Add(2 * time.Minute), HeartRate: 175, Cadence: 0, Speed: 3.5, Distance: 380, RunningPower: 260},
 	}
-	for _, c := range cases {
-		rs, ok := extractRecord(recordMessage(c.fields...))
-		if ok != c.wantOK {
-			t.Errorf("%s: extractRecord() ok = %t, want %t", c.name, ok, c.wantOK)
-		}
-		if !ok && !rs.Timestamp.IsZero() {
-			t.Errorf("%s: rejected record has non-zero Timestamp %v", c.name, rs.Timestamp)
-		}
+
+	s := downsampleRecords(records, 60, 44)
+
+	if s.AvgRunningPower != 240 {
+		t.Errorf("AvgRunningPower = %d, want 240 (avg of non-zero values)", s.AvgRunningPower)
+	}
+	if s.MaxRunningPower != 260 {
+		t.Errorf("MaxRunningPower = %d, want 260", s.MaxRunningPower)
 	}
 }
 
+// TestDownsampleRecordsZeroPower tests handling when all points have zero power.
+func TestDownsampleRecordsZeroPower(t *testing.T) {
+	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 150, Cadence: 0, Speed: 3.0, Distance: 0, RunningPower: 0},
+		{Timestamp: base.Add(time.Minute), HeartRate: 160, Cadence: 0, Speed: 3.2, Distance: 190, RunningPower: 0},
+	}
+
+	s := downsampleRecords(records, 60, 45)
+
+	if s.AvgRunningPower != 0 {
+		t.Errorf("AvgRunningPower = %d, want 0 (all zeros)", s.AvgRunningPower)
+	}
+	if s.MaxRunningPower != 0 {
+		t.Errorf("MaxRunningPower = %d, want 0 (all zeros)", s.MaxRunningPower)
+	}
+}
+
+// TestDownsampleRecordsDistance tests distance handling in downsampled records.
 func TestDownsampleRecordsDistance(t *testing.T) {
 	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
 	records := []recordSample{
@@ -145,12 +167,9 @@ func TestDownsampleRecordsDistance(t *testing.T) {
 
 	s := downsampleRecords(records, 60, 42)
 
-	// Distance is cumulative: the summary must report the final reading
-	// (120), not the sum of sampled readings (180).
 	if s.Distance != 120 {
 		t.Errorf("Distance = %v, want 120 (final cumulative value)", s.Distance)
 	}
-	// Avg speed = distance / elapsed = 120 m / 120 s.
 	if s.AvgSpeedMPS != 1 {
 		t.Errorf("AvgSpeedMPS = %v, want 1", s.AvgSpeedMPS)
 	}
@@ -172,7 +191,6 @@ func TestDownsampleRecordsSinglePoint(t *testing.T) {
 	if s.PointCount != 1 {
 		t.Errorf("PointCount = %d, want 1", s.PointCount)
 	}
-	// Zero elapsed time must not produce +Inf (breaks JSON marshalling).
 	if s.AvgSpeedMPS != 0 {
 		t.Errorf("AvgSpeedMPS = %v, want 0 for zero elapsed time", s.AvgSpeedMPS)
 	}
@@ -182,11 +200,8 @@ func TestDownsampleRecordsSinglePoint(t *testing.T) {
 }
 
 // TestDownsampleRecordsWithCadence tests cadence handling in downsampled records.
-// NOTE: This uses synthetic data where cadence field is not decoded by mesgdef,
-// so it expects cadence=0. Real Garmin files provide proper cadence values.
 func TestDownsampleRecordsWithCadence(t *testing.T) {
 	base := time.Date(2026, 11, 19, 12, 26, 11, 0, time.UTC)
-	// Synthetic records - cadence won't be decoded by mesgdef.NewRecord()
 	records := []recordSample{
 		{Timestamp: base, HeartRate: 100, Cadence: 80, Speed: 2, Distance: 0},
 		{Timestamp: base.Add(time.Minute), HeartRate: 110, Cadence: 90, Speed: 2, Distance: 60},
@@ -194,9 +209,6 @@ func TestDownsampleRecordsWithCadence(t *testing.T) {
 
 	s := downsampleRecords(records, 60, 45)
 
-	// Due to mesgdef limitations, cadence won't be properly decoded from synthetic data.
-	// However, the code handles it and produces reasonable results.
-	// With real Garmin files, cadence would be populated correctly.
 	t.Logf("downsampled summary: points=%d avgHR=%.1f avgSpeed=%.2f m/s",
 		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
 }

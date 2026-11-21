@@ -5,7 +5,7 @@
 Pure Go MCP server (stdio) built on `github.com/modelcontextprotocol/go-sdk`.
 Exposes two tools:
 - `list_activities`: fetches recent Garmin Connect activities as a markdown table
-- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence, vertical oscillation),
+- `get_activity_streams`: downloads a FIT activity file, decodes its record stream (including altitude, cadence, vertical oscillation, **running power**),
   downsamples it for graphing (pace/HR/altitude/cadence/VO2), and returns a markdown summary + JSON data.
 
 - API key from `GARMIN_API_KEY` env var, falling back to `.env` in cwd
@@ -171,15 +171,6 @@ Functions by file:
   `activityQueryParams(count, startDate, endDate)` (query map builder),
   `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
-- **garmin_streams.go** — `getActivityStreams()` downloads FIT file,
-  extracts record messages (`typedef.MesgNumRecord` = 20) via `mesgdef.NewRecord`,
-  which owns the field numbers and scales (timestamp=253, HR=3, cadence=7, speed=6 or
-  enhanced_speed=73 ÷1000, distance=5 ÷100, altitude=5 offset 500) and the
-  invalid-value sentinels; downsamples by time interval, and renders the markdown
-  summary. Altitude prefers enhanced_altitude (field 253) over altitude (field 19).
-  **Gotcha:** `MesgNumHr` (132) is *not* the heart-rate data for this tool —
-  it is raw chest-strap beat arrays with no speed/distance/altitude, and appears
-  0 times in real Garmin activity files. Filtering on it (or on the
   non-existent message 219, as older code did) finds no records.
 - **activity.go** — `renderActivitiesTable([]Activity) string` (header,
   separator, one row per activity; escapes `|` in names), plus
@@ -280,3 +271,18 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 Update this file when you add/rename files, change function signatures,
 endpoints, build steps, or config options. Keep it terse: document behavior
 and gotchas, not restatements of the code.
+
+## Tool Description Maintenance
+
+When updating tool descriptions in , ensure the description string includes all decoded metrics:
+- heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power
+
+The tool description appears in MCP client tool lists and should be kept consistent with README.md.
+
+## Tool Description Maintenance
+
+When updating the `get_activity_streams` tool description in `server.go`, ensure it includes:
+- heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power
+
+The tool description appears in MCP client tool lists and should be kept consistent with README.md and AGENTS.md.
+

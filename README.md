@@ -8,7 +8,7 @@ the JWT in memory, and serves two tools over stdio.
 ## Features
 
 - **`list_activities`**: Lists Garmin Connect activities as a markdown table, optionally filtered by date range
-- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence, vertical oscillation), downsamples to one row every N seconds, and returns a markdown summary with JSON data
+- **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence, vertical oscillation, running power), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
@@ -34,9 +34,14 @@ tool error before any request is made.
 ```
 | Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |
 |---|---|---|---|---|---|---|---|---|---|
-| 2026-11-17 18:35 | Mid Sussex - Base | running | 7.97 km | 52:02 | 6:32/km | 152 | 127 m | 3.3 | 0.0 |
-| 2026-11-17 12:28 | Mid Sussex Walking | walking | 1.56 km | 19:58 | 12:46/km | 95 | 19 m | 0.3 | 0.0 |
-```
+| 2026-11-17 18:35 | Mid Sussex - Base | running | 7.97 km | 52:02 | 6:32/km | 152 | 127 m | 3.3 | 0.0 | n/a |
+| 2026-11-17 12:28 | Mid Sussex Walking | walking | 1.56 km | 19:58 | 12:46/km | 95 | 19 m | 0.3 | 0.0 | n/a |
+| 2026-11-16 17:20 | Basecamp Spin | cycling | 22.5 km | 58:00 | n/a | n/a | 45 m | n/a | n/a | 230 |
+
+**Notes:**
+- Running power (watts) calculated by Garmin using GPS, elevation, and stride dynamics
+- Cadence shown for cycling activities; running power shown for running activities
+- Both fields available in each record but populated based on sport type
 
 Units are metric: km, min/km pace, metres of elevation. Missing metrics (e.g.
 no heart rate strap) show as `n/a`; a training effect of `0.0` is a real value
@@ -49,9 +54,9 @@ returns a markdown summary with JSON structured data. The tool:
 
 - Downloads the activity from Garmin's download endpoint
 - Handles ZIP-extracted FIT files automatically
-- Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude, vertical oscillation)
+- Decodes record messages (timestamp, heart rate, cadence, speed, distance, altitude, vertical oscillation, running power)
 - Downsamples records to one row every N seconds (default 60s)
-- Returns a markdown table of downsampled points plus JSON data
+- Returns a markdown table with timestamp, HR, cadence, speed, distance, altitude, running power plus JSON data
 
 | Argument | Type | Default | Description |
 |----------|------|---------|-------------|

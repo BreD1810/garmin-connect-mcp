@@ -44,22 +44,25 @@ type streamPoint struct {
 	Distance            float64 `json:"distance_m"`
 	Elevation           float64 `json:"elevation_m"`
 	VerticalOscillation float64 `json:"vertical_oscillation_mm"`
+	RunningPower        int     `json:"running_power_watts,omitempty"`
 }
 
 type streamSummary struct {
-	ActivityID    int           `json:"activity_id"`
-	SampleSecs    int           `json:"sample_seconds"`
-	PointCount    int           `json:"point_count"`
-	Start         time.Time     `json:"start"`
-	End           time.Time     `json:"end"`
-	AvgHR         float64       `json:"avg_hr_bpm"`
-	MaxHR         int           `json:"max_hr_bpm"`
-	AvgSpeedMPS   float64       `json:"avg_speed_mps"`
-	Distance      float64       `json:"distance_m"`
-	Elevation     float64       `json:"elevation_m"`
-	AvgCadenceRPM float64       `json:"avg_cadence_rpm,omitempty"`
-	MaxCadenceRPM int           `json:"max_cadence_rpm,omitempty"`
-	Points        []streamPoint `json:"points"`
+	ActivityID      int           `json:"activity_id"`
+	SampleSecs      int           `json:"sample_seconds"`
+	PointCount      int           `json:"point_count"`
+	Start           time.Time     `json:"start"`
+	End             time.Time     `json:"end"`
+	AvgHR           float64       `json:"avg_hr_bpm"`
+	MaxHR           int           `json:"max_hr_bpm"`
+	AvgSpeedMPS     float64       `json:"avg_speed_mps"`
+	Distance        float64       `json:"distance_m"`
+	Elevation       float64       `json:"elevation_m"`
+	AvgCadenceRPM   float64       `json:"avg_cadence_rpm,omitempty"`
+	MaxCadenceRPM   int           `json:"max_cadence_rpm,omitempty"`
+	AvgRunningPower int           `json:"avg_running_power_watts,omitempty"`
+	MaxRunningPower int           `json:"max_running_power_watts,omitempty"`
+	Points          []streamPoint `json:"points"`
 }
 
 func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getActivityStreamsArgs) (*mcp.CallToolResult, any, error) {
@@ -160,6 +163,7 @@ type recordSample struct {
 	Distance            float64
 	Elevation           float64
 	VerticalOscillation float64
+	RunningPower        int
 }
 
 func readFitFromZip(data []byte) ([]byte, error) {
@@ -195,6 +199,8 @@ func readFitFromZip(data []byte) ([]byte, error) {
 // recordSample using the generated mesgdef.Record decoder, which owns the
 // profile's field numbers, scales, and invalid-value sentinels.
 // It returns false only when the message has no usable timestamp.
+// Note: Field 7 is used for both cadence (uint8) and running power (uint16).
+// Garmin automatically populates the appropriate field based on sport type.
 func extractRecord(mesg *proto.Message) (recordSample, bool) {
 	r := mesgdef.NewRecord(mesg)
 	if r.Timestamp.IsZero() {
@@ -207,7 +213,7 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		hr = int(r.HeartRate)
 	}
 
-	// Cadence: field 7, uint8, units: rpm.
+	// Cadence: field 7, uint8, units: rpm (cycling only).
 	// In Garmin FIT protocol:
 	// - 0 (Uint8zInvalid) typically means "no cadence data" or field absent
 	// - Some devices may not report cadence at all (field value = 0)
@@ -246,7 +252,17 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		verticalOscillation = v
 	}
 
-	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Cadence: cadence, Speed: speed, Distance: distance, Elevation: elevation, VerticalOscillation: verticalOscillation}, true
+	// Running power: field 7 can be used for cadence (uint8) or running power (uint16).
+	// The muktihari/fit library provides both r.Cadence and r.Power.
+	// - r.Cadence is uint8, valid when present, units: rpm
+	// - r.Power is uint16, valid when present, units: watts
+	// Garmin automatically populates the correct field based on sport type.
+	runningPower := 0
+	if r.Power != basetype.Uint16Invalid {
+		runningPower = int(r.Power)
+	}
+
+	return recordSample{Timestamp: r.Timestamp, HeartRate: hr, Cadence: cadence, Speed: speed, Distance: distance, Elevation: elevation, VerticalOscillation: verticalOscillation, RunningPower: runningPower}, true
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) streamSummary {
@@ -261,7 +277,7 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 	maxCadence := 0
 
 	last := records[0]
-	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10, VerticalOscillation: math.Round(last.VerticalOscillation*10) / 10})
+	points = append(points, streamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10, VerticalOscillation: math.Round(last.VerticalOscillation*10) / 10, RunningPower: int(last.RunningPower)})
 	hrSum += float64(last.HeartRate)
 	if last.HeartRate > maxHR {
 		maxHR = last.HeartRate
@@ -276,7 +292,7 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 
 	for _, r := range records[1:] {
 		if !r.Timestamp.Before(next) {
-			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10, VerticalOscillation: math.Round(r.VerticalOscillation*10) / 10}
+			p := streamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10, VerticalOscillation: math.Round(r.VerticalOscillation*10) / 10, RunningPower: int(r.RunningPower)}
 			points = append(points, p)
 			hrSum += float64(r.HeartRate)
 			if r.HeartRate > maxHR {
@@ -315,7 +331,27 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 		avgCadence = math.Round(cadenceSum/float64(validCadencePoints)*10) / 10
 	}
 
-	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, AvgCadenceRPM: avgCadence, MaxCadenceRPM: maxCadence, Points: points}
+	// Calculate average running power (only if we have valid power data, i.e., not all zeros)
+	validPowerPoints := 0
+	powerSum := 0
+	for _, p := range points {
+		if p.RunningPower > 0 {
+			validPowerPoints++
+			powerSum += p.RunningPower
+		}
+	}
+	avgRunningPower := 0
+	maxRunningPower := 0
+	if validPowerPoints > 0 {
+		avgRunningPower = int(math.Round(float64(powerSum) / float64(validPowerPoints)))
+		for _, p := range points {
+			if p.RunningPower > maxRunningPower {
+				maxRunningPower = p.RunningPower
+			}
+		}
+	}
+
+	return streamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, AvgCadenceRPM: avgCadence, MaxCadenceRPM: maxCadence, AvgRunningPower: avgRunningPower, MaxRunningPower: maxRunningPower, Points: points}
 }
 
 func renderStreamsMarkdown(s *streamSummary) string {
@@ -332,16 +368,27 @@ func renderStreamsMarkdown(s *streamSummary) string {
 	if s.AvgCadenceRPM > 0 {
 		cadenceStr = fmt.Sprintf(" | **Avg Cadence:** %.1f rpm | **Max Cadence:** %d rpm", s.AvgCadenceRPM, s.MaxCadenceRPM)
 	}
+	powerStr := ""
+	if s.AvgRunningPower > 0 {
+		powerStr = fmt.Sprintf("\n- **Avg Running Power:** %d W | **Max Running Power:** %d W", s.AvgRunningPower, s.MaxRunningPower)
+	}
 	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m%s\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation, cadenceStr))
+	if powerStr != "" {
+		sb.WriteString(powerStr)
+	}
 	sb.WriteString("\n### Downsampled Records\n\n")
-	sb.WriteString("| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) |\n")
-	sb.WriteString("|---|---|---|---|---|---|\n")
+	sb.WriteString("| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) | Running Power (W) |\n")
+	sb.WriteString("|---|---|---|---|---|---|---|\n")
 	for _, p := range s.Points {
 		cadenceCol := "n/a"
 		if p.Cadence > 0 {
 			cadenceCol = fmt.Sprintf("%d", p.Cadence)
 		}
-		sb.WriteString(fmt.Sprintf("| %s | %d | %s | %.3f | %.0f | %.0f |\n", p.Timestamp, p.HeartRate, cadenceCol, p.Speed, p.Distance, p.Elevation))
+		powerCol := "n/a"
+		if p.RunningPower > 0 {
+			powerCol = fmt.Sprintf("%d", p.RunningPower)
+		}
+		sb.WriteString(fmt.Sprintf("| %s | %d | %s | %.3f | %.0f | %.0f | %s |\n", p.Timestamp, p.HeartRate, cadenceCol, p.Speed, p.Distance, p.Elevation, powerCol))
 	}
 	sb.WriteString("\nThe full downsampled series is also returned as structured JSON in the tool result.")
 	return sb.String()
