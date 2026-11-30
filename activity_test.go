@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// loadSampleActivities reads the captured API response in samples/.
+// loadSampleActivities reads the captured API response in testdata/.
 func loadSampleActivities(t *testing.T) []Activity {
 	t.Helper()
-	data, err := os.ReadFile("samples/list-activities.json")
+	data, err := os.ReadFile("testdata/list-activities.json")
 	if err != nil {
 		t.Fatalf("read sample: %v", err)
 	}

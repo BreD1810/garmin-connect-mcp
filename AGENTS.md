@@ -262,7 +262,7 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
 
-- **activity_test.go** renders `samples/list-activities.json` and asserts
+- **activity_test.go** renders `testdata/list-activities.json` and asserts
   exact table rows, plus pace/duration edge cases — no network calls.
 - **server_test.go** connects an MCP client over `mcp.NewInMemoryTransports()`
   and asserts both `list_activities` and `get_activity_streams` tools are

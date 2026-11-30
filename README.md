@@ -203,9 +203,8 @@ go test ./...
 
 Two kinds of tests, neither making network calls:
 
-- Rendering/formatting tests over `samples/list-activities.json` (a captured
-  API response). `samples/` is gitignored, so on a fresh clone these tests
-  require you to place a captured activity-list response at that path.
+- Rendering/formatting tests over `testdata/list-activities.json` (a captured
+  API response committed to the repo, so the tests run on a fresh clone).
 - An integration test that connects an MCP client to the server over the SDK's
   in-memory transports and checks the advertised tool schema.
 
@@ -225,7 +224,7 @@ garmin-connect-mcp/
 ├── garmin_test.go        # Unit tests (activity query parameter building)
 ├── justfile              # just recipes with automatic .env loading
 ├── .env.example          # Template for .env (gitignored)
-├── samples/              # Captured API responses used by tests (gitignored)
+├── testdata/             # Captured API responses used by tests (committed)
 ├── go.mod / go.sum
 ├── README.md             # This file
 └── AGENTS.md             # Agent/developer documentation
