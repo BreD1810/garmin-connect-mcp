@@ -48,28 +48,33 @@ func activityQueryParams(count int, startDate, endDate string) map[string]string
 	return params
 }
 
-// FetchActivities returns matching activities from Garmin, authenticating
-// with a cached or freshly fetched JWT. count <= 0 omits the limit (Garmin
-// then returns its default of 99); startDate and endDate (YYYY-MM-DD) bound
-// the range, empty means unrestricted.
+// FetchActivities returns matching activities from Garmin using the
+// package-level client. count <= 0 omits the limit (Garmin then returns its
+// default of 99); startDate and endDate (YYYY-MM-DD) bound the range, empty
+// means unrestricted.
 func FetchActivities(ctx context.Context, count int, startDate, endDate string) ([]Activity, error) {
-	token, err := getTokenWithCache(ctx)
-	if err != nil {
-		return nil, err
-	}
+	return defaultClient.FetchActivities(ctx, count, startDate, endDate)
+}
 
-	resp, err := makeAuthenticatedRequest(ctx, activityEndpoint, token, activityQueryParams(count, startDate, endDate))
+// FetchActivities returns matching activities from Garmin, authenticating with
+// a cached or freshly fetched JWT. count <= 0 omits the limit (Garmin then
+// returns its default of 99); startDate and endDate (YYYY-MM-DD) bound the
+// range, empty means unrestricted.
+func (c *Client) FetchActivities(ctx context.Context, count int, startDate, endDate string) ([]Activity, error) {
+	resp, err := c.get(ctx, c.activityURL, activityQueryParams(count, startDate, endDate), nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch activities: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode != http.StatusOK {
+		logger.Debug("activity list request failed", "status", resp.Status, "body", readErrorBody(resp.Body))
+		return nil, fmt.Errorf("activity list request failed: %s", resp.Status)
+	}
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read activities response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("activity list request failed: %s", resp.Status)
 	}
 
 	var activities []Activity

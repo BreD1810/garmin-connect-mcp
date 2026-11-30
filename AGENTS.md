@@ -13,7 +13,7 @@ Exposes two tools: `list_activities` (markdown table) and
 ```
 cmd/garmin-connect-mcp/main.go   # signal handling, slog setup, server.Run
 internal/garmin/
-  client.go                      # HTTP client, token cache, request helpers
+  client.go                      # Client struct, shared transport, JWT cache, request helpers
   activities.go                  # Activity type, FetchActivities, query params
   streams.go                     # StreamSummary/StreamPoint, ColumnSelector, downsample
   fit.go                         # FIT decode, record extraction, gzip/ZIP unwrap
@@ -146,6 +146,9 @@ just smoke   # initialize + tools/list through the built binary
   field preference, invalid sentinels) and `downsampleRecords` (cumulative
   distance, avg speed, cadence, power, GCT, zero-elapsed guard), plus column
   filtering.
+- `internal/garmin/client_test.go` — `httptest.Server` tests for token caching,
+  authenticated activity fetches, error-body redaction, and FIT download with
+  transport-level gzip.
 - `internal/mcpserver/server_test.go` — an in-memory transport advertises two
   tools; unit tests for `normalizedLimit` and `validate`.
 

@@ -18,16 +18,19 @@ import (
 const (
 	activityEndpoint = "https://personal.connectapi.garmin.com/activitylist-service/activities/search/activities"
 	tokenEndpoint    = "https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token"
+	downloadEndpoint = "https://personal.connectapi.garmin.com/download-service/files/activity/%d"
 	tokenCacheTTL    = 24 * time.Hour // JWT token lifetime (24 hours)
+
+	requestTimeout = 30 * time.Second
 
 	// maxErrorBodyBytes bounds how much of a failed response body is read for
 	// diagnostics, so errors never dump an entire Garmin response.
 	maxErrorBodyBytes = 512
-)
 
-// httpClient is shared by all Garmin requests so connections are pooled and
-// every call is bounded by a timeout.
-var httpClient = &http.Client{Timeout: 30 * time.Second}
+	// browserUserAgent is required by the activity download endpoint, which
+	// rejects the default Go HTTP client user agent.
+	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
 // logger records package diagnostics. It discards output by default so
 // library callers stay quiet; SetLogger installs the process-wide logger.
@@ -40,6 +43,37 @@ func SetLogger(l *slog.Logger) {
 		logger = l
 	}
 }
+
+// Client is a Garmin Connect personal API client. It owns one HTTP transport
+// and one JWT cache, and is safe for concurrent use. Tests can point its
+// endpoint fields at an httptest.Server.
+type Client struct {
+	httpClient *http.Client
+
+	tokenURL    string
+	activityURL string
+	downloadURL string
+	apiKey      string
+
+	tokenMu   sync.Mutex
+	jwt       string
+	jwtExpiry time.Time
+}
+
+// NewClient returns a Client configured for Garmin's public personal API. The
+// API key is read from a .env file or GARMIN_API_KEY the first time a token is
+// needed.
+func NewClient() *Client {
+	return &Client{
+		httpClient:  &http.Client{Timeout: requestTimeout},
+		tokenURL:    tokenEndpoint,
+		activityURL: activityEndpoint,
+		downloadURL: downloadEndpoint,
+	}
+}
+
+// defaultClient backs the package-level Fetch* functions.
+var defaultClient = NewClient()
 
 // readErrorBody reads at most maxErrorBodyBytes from r for a diagnostic
 // message. Failed response bodies are untrusted and can be arbitrarily large,
@@ -58,84 +92,70 @@ func snippet(body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-// makeRequest makes an authenticated POST request to a Garmin endpoint using
-// the personal API key (used for the token exchange).
-func makeRequest(ctx context.Context, endpoint string, apiKey string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+// request sends an HTTP request with the supplied headers using the client's
+// shared transport. Every Garmin call goes through here so the timeout and
+// connection pool apply uniformly.
+func (c *Client) request(ctx context.Context, method, endpoint string, headers http.Header) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", fmt.Sprintf("ApiKey %s", apiKey))
-	req.Header.Set("Content-Type", "application/json")
-	return httpClient.Do(req)
+	for key, values := range headers {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	return c.httpClient.Do(req)
 }
 
-// makeAuthenticatedRequest makes an authenticated GET request to a Garmin
-// endpoint with optional query parameters.
-func makeAuthenticatedRequest(ctx context.Context, endpoint string, jwtToken string, queryParams map[string]string) (*http.Response, error) {
+// get performs an authenticated GET, adding query parameters and merging
+// caller-supplied headers with the bearer token.
+func (c *Client) get(ctx context.Context, endpoint string, query map[string]string, headers http.Header) (*http.Response, error) {
+	token, err := c.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	if len(queryParams) > 0 {
+	if len(query) > 0 {
 		q := u.Query()
-		for k, v := range queryParams {
-			q.Set(k, v)
+		for key, value := range query {
+			q.Set(key, value)
 		}
 		u.RawQuery = q.Encode()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
+	h := make(http.Header, len(headers)+2)
+	for key, values := range headers {
+		h[key] = append([]string(nil), values...)
 	}
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
-	req.Header.Set("Accept", "application/json")
-	return httpClient.Do(req)
-}
-
-// makeDownloadRequest makes an authenticated GET request for an activity file.
-func makeDownloadRequest(ctx context.Context, endpoint, jwtToken string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
+	h.Set("Authorization", "Bearer "+token)
+	if h.Get("Accept") == "" {
+		h.Set("Accept", "application/json")
 	}
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwtToken))
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	req.Header.Set("Accept-Encoding", "gzip")
-	req.Header.Set("Accept", "application/json, application/xml, text/html, */*; q=0.8")
-	req.Header.Set("Referer", "https://connect.garmin.com/")
-	req.Header.Set("Origin", "https://connect.garmin.com")
-	return httpClient.Do(req)
+
+	return c.request(ctx, http.MethodGet, u.String(), h)
 }
 
-// cachedToken holds the JWT token and its expiration time.
-type cachedToken struct {
-	JWTToken string `json:"personal-apitoken"`
-	Expires  time.Time
-}
-
-var (
-	tokenMu    sync.Mutex
-	tokenCache = &cachedToken{JWTToken: "", Expires: time.Now().Add(-tokenCacheTTL)}
-)
-
-// getTokenWithCache returns a valid JWT, fetching and caching a fresh one when
-// the cached token has expired. The API key comes from a .env file, falling
-// back to the GARMIN_API_KEY environment variable. Safe for concurrent use.
-func getTokenWithCache(ctx context.Context) (string, error) {
-	tokenMu.Lock()
-	defer tokenMu.Unlock()
+// token returns a valid JWT, fetching and caching a fresh one when the cached
+// token has expired. The API key comes from a .env file, falling back to the
+// GARMIN_API_KEY environment variable.
+func (c *Client) token(ctx context.Context) (string, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
 
 	// Reuse the cached token while it is unexpired; no network call.
-	if tokenCache.JWTToken != "" && !tokenCache.Expires.Before(time.Now()) {
-		logger.Debug("using cached JWT token", "expires", tokenCache.Expires)
-		return tokenCache.JWTToken, nil
+	if c.jwt != "" && !c.jwtExpiry.Before(time.Now()) {
+		logger.Debug("using cached JWT token", "expires", c.jwtExpiry)
+		return c.jwt, nil
 	}
 
-	apiKey := getApiKeyFromFile()
+	apiKey := c.apiKey
 	if apiKey == "" {
-		apiKey = os.Getenv("GARMIN_API_KEY")
+		apiKey = resolveAPIKey()
 	}
 	if apiKey == "" {
 		return "", fmt.Errorf("GARMIN_API_KEY is not set; export it or add it to a .env file in the working directory")
@@ -146,9 +166,12 @@ func getTokenWithCache(ctx context.Context) (string, error) {
 	if len(preview) > 8 {
 		preview = preview[:8]
 	}
-	logger.Debug("fetching fresh token", "endpoint", tokenEndpoint, "key_preview", preview+"...")
+	logger.Debug("fetching fresh token", "endpoint", c.tokenURL, "key_preview", preview+"...")
 
-	resp, err := makeRequest(ctx, tokenEndpoint, apiKey)
+	resp, err := c.request(ctx, http.MethodPost, c.tokenURL, http.Header{
+		"Authorization": {"ApiKey " + apiKey},
+		"Content-Type":  {"application/json"},
+	})
 	if err != nil {
 		return "", fmt.Errorf("request token: %w", err)
 	}
@@ -169,9 +192,19 @@ func getTokenWithCache(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("token endpoint returned an empty token")
 	}
 
-	tokenCache = &cachedToken{JWTToken: token, Expires: time.Now().Add(tokenCacheTTL)}
+	c.jwt = token
+	c.jwtExpiry = time.Now().Add(tokenCacheTTL)
 	logger.Debug("fetched fresh token", "ttl", tokenCacheTTL)
 	return token, nil
+}
+
+// resolveAPIKey reads GARMIN_API_KEY from a .env file in the working directory,
+// falling back to the environment.
+func resolveAPIKey() string {
+	if key := getApiKeyFromFile(); key != "" {
+		return key
+	}
+	return os.Getenv("GARMIN_API_KEY")
 }
 
 // getApiKeyFromFile reads the API key from a .env file in the working

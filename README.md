@@ -202,10 +202,12 @@ go test ./...
 just lint     # requires golangci-lint
 ```
 
-Two kinds of tests, neither making network calls:
+Three kinds of tests, none making real network calls:
 
 - Rendering/formatting tests over `testdata/list-activities.json` (a captured
   API response committed to the repo, so the tests run on a fresh clone).
+- HTTP-layer tests against `httptest.Server` covering token caching, activity
+  fetching, error-body redaction, and FIT download/decompression.
 - An integration test that connects an MCP client to the server over the SDK's
   in-memory transports and checks the advertised tool schema.
 
@@ -216,7 +218,7 @@ garmin-connect-mcp/
 ├── cmd/garmin-connect-mcp/
 │   └── main.go               # Entry point: signal handling + server.Run
 ├── internal/garmin/
-│   ├── client.go             # Shared HTTP client, token cache, request helpers
+│   ├── client.go             # Client struct, shared transport, JWT cache, request helpers
 │   ├── activities.go         # Activity type + activity list fetch
 │   ├── streams.go            # FIT download, downsampling, stream types
 │   ├── fit.go                # FIT decoding, gzip/ZIP handling

@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	downloadEndpoint  = "https://personal.connectapi.garmin.com/download-service/files/activity/%d"
 	defaultSampleSecs = 60
 	maxSampleSecs     = 3600
 )
@@ -88,9 +87,17 @@ type StreamSummary struct {
 
 // FetchActivityStreams downloads an activity's FIT file, decodes its record
 // stream, and downsamples it to one point every sampleSecs seconds (default
+// 60, capped at 3600) using the package-level client. It returns
+// ErrNoRecordStream when the file has no record messages.
+func FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*StreamSummary, error) {
+	return defaultClient.FetchActivityStreams(ctx, activityID, sampleSecs)
+}
+
+// FetchActivityStreams downloads an activity's FIT file, decodes its record
+// stream, and downsamples it to one point every sampleSecs seconds (default
 // 60, capped at 3600). It returns ErrNoRecordStream when the file has no
 // record messages.
-func FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*StreamSummary, error) {
+func (c *Client) FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*StreamSummary, error) {
 	if sampleSecs <= 0 {
 		sampleSecs = defaultSampleSecs
 	}
@@ -98,12 +105,7 @@ func FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*Str
 		sampleSecs = maxSampleSecs
 	}
 
-	token, err := getTokenWithCache(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	fitBytes, err := downloadFIT(ctx, activityID, token)
+	fitBytes, err := c.downloadFIT(ctx, activityID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,9 +125,13 @@ func FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*Str
 
 // downloadFIT fetches the activity file and returns the decompressed FIT
 // payload, unwrapping gzip and ZIP containers when present.
-func downloadFIT(ctx context.Context, activityID int, token string) ([]byte, error) {
-	endpoint := fmt.Sprintf(downloadEndpoint, activityID)
-	resp, err := makeDownloadRequest(ctx, endpoint, token)
+//
+// The request leaves Accept-Encoding unset so the HTTP transport negotiates
+// and transparently decodes transport-level gzip. A gzip or ZIP payload that
+// arrives without Content-Encoding is still unwrapped by decompressFIT.
+func (c *Client) downloadFIT(ctx context.Context, activityID int) ([]byte, error) {
+	endpoint := fmt.Sprintf(c.downloadURL, activityID)
+	resp, err := c.get(ctx, endpoint, nil, downloadHeaders())
 	if err != nil {
 		return nil, fmt.Errorf("download activity %d: %w", activityID, err)
 	}
@@ -147,6 +153,17 @@ func downloadFIT(ctx context.Context, activityID int, token string) ([]byte, err
 
 	logger.Debug("downloaded activity file", "activity_id", activityID, "bytes", len(fitBytes))
 	return decompressFIT(fitBytes)
+}
+
+// downloadHeaders are the browser-like headers the activity download endpoint
+// requires. Accept-Encoding is intentionally left to the transport.
+func downloadHeaders() http.Header {
+	return http.Header{
+		"User-Agent": {browserUserAgent},
+		"Accept":     {"application/json, application/xml, text/html, */*; q=0.8"},
+		"Referer":    {"https://connect.garmin.com/"},
+		"Origin":     {"https://connect.garmin.com"},
+	}
 }
 
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) StreamSummary {
