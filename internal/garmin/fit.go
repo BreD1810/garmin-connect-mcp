@@ -123,8 +123,8 @@ func readFitFromZip(data []byte) ([]byte, error) {
 // recordSample using the generated mesgdef.Record decoder, which owns the
 // profile's field numbers, scales, and invalid-value sentinels.
 // It returns false only when the message has no usable timestamp.
-// Note: Field 7 is used for both cadence (uint8) and running power (uint16).
-// Garmin automatically populates the appropriate field based on sport type.
+// Cadence (uint8 rpm) and running power (uint16 W) are separate fields; devices
+// populate only the one that fits the sport.
 func extractRecord(mesg *proto.Message) (recordSample, bool) {
 	r := mesgdef.NewRecord(mesg)
 	if r.Timestamp.IsZero() {
@@ -137,7 +137,7 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		hr = int(r.HeartRate)
 	}
 
-	// Cadence: field 7, uint8, units: rpm (cycling only).
+	// Cadence: uint8, units: rpm (cycling).
 	// In Garmin FIT protocol:
 	// - 0 (Uint8zInvalid) typically means "no cadence data" or field absent
 	// - Some devices may not report cadence at all (field value = 0)
@@ -147,7 +147,7 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		cadence = int(r.Cadence)
 	}
 
-	// Prefer enhanced_altitude (field 253, scale 5, offset 500) over altitude (field 19);
+	// Prefer enhanced_altitude (scale 5, offset 500) over altitude;
 	// both scaled helpers return NaN when the field is absent or invalid.
 	elevation := 0.0
 	if v := r.EnhancedAltitudeScaled(); !math.IsNaN(v) {
@@ -170,17 +170,15 @@ func extractRecord(mesg *proto.Message) (recordSample, bool) {
 		distance = v
 	}
 
-	// Vertical oscillation (field 254, scale 10, units: mm)
+	// Vertical oscillation (scale 10, units: mm).
 	verticalOscillation := 0.0
 	if v := r.VerticalOscillationScaled(); !math.IsNaN(v) {
 		verticalOscillation = v
 	}
 
-	// Running power: field 7 can be used for cadence (uint8) or running power (uint16).
-	// The muktihari/fit library provides both r.Cadence and r.Power.
-	// - r.Cadence is uint8, valid when present, units: rpm
-	// - r.Power is uint16, valid when present, units: watts
-	// Garmin automatically populates the correct field based on sport type.
+	// Running power: r.Power is uint16, units: watts. Cadence lives in a
+	// separate field (r.Cadence, uint8 rpm); each record typically populates
+	// one or the other depending on sport type.
 	runningPower := 0
 	if r.Power != basetype.Uint16Invalid {
 		runningPower = int(r.Power)

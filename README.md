@@ -11,7 +11,7 @@ the JWT in memory, and serves two tools over stdio.
 - **`get_activity_streams`**: Downloads a FIT activity file, decodes its record stream (HR, speed, distance, altitude, cadence, vertical oscillation, running power, ground contact time), downsamples to one row every N seconds, and returns a markdown summary with JSON data
 - Runs over stdio — the transport every local MCP client speaks by default
 - Fetches a personal API token and caches it in memory for 24 hours
-- Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
+- Reads the API key from a `.env` file, falling back to `GARMIN_API_KEY`
 - Failures (missing key, Garmin errors) surface as tool errors, never crash the server
 - Diagnostics go to stderr via `log/slog`; stdout carries the JSON-RPC stream only. Set `GARMIN_LOG_LEVEL=debug` for verbose request/FIT decode logs
 
@@ -38,11 +38,6 @@ tool error before any request is made.
 | 25107917307 | 2026-11-17 12:28 | Mid Sussex Walking | walking | 1.56 km | 19:58 | 12:46/km | 95 | 19 m | 0.3 | 0.0 |
 | 25100478584 | 2026-11-16 17:45 | Mid Sussex - Base | running | 10.01 km | 1:03:39 | 6:22/km | 157 | 134 m | 3.5 | 0.0 |
 
-**Notes:**
-- Running power (watts) calculated by Garmin using GPS, elevation, and stride dynamics
-- Cadence shown for cycling activities; running power shown for running activities
-- Both fields available in each record but populated based on sport type
-
 Units are metric: km, min/km pace, metres of elevation. Missing metrics (e.g.
 no heart rate strap) show as `n/a`; a training effect of `0.0` is a real value
 ("no benefit"), not missing data.
@@ -61,7 +56,7 @@ returns a markdown summary with JSON structured data. The tool:
 | Argument | Type | Default | Description |
 |----------|------|---------|-------------|
 | `activity_id` | integer (required) | — | Garmin Connect activity ID |
-| `sample_seconds` | integer | 60 | Downsample interval in seconds; must be between 1 and 3600 |
+| `sample_seconds` | integer | 60 | Downsample interval in seconds; values ≤ 0 use 60, values > 3600 are clamped |
 | `columns` | object (optional) | all columns | Filter which columns to include. See below for available fields |
 
 **Columns filter schema:**
@@ -122,16 +117,17 @@ returns a markdown summary with JSON structured data. The tool:
 
 ### Downsampled Records
 
-| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) |
-|---|---|---|---|---|---|
-| 2026-11-17T18:00:00Z | 142 | n/a | 3.500 | 210 | 125 |
-| 2026-11-17T18:01:00Z | 148 | 90 | 3.520 | 215 | 126 |
-| ... | ... | ... | ... | ... | ... |
+| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | Altitude (m) | Vertical Oscillation (mm) | Running Power (W) | GCT (ms) |
+|---|---|---|---|---|---|---|---|---|
+| 2026-11-17T18:00:00Z | 142 | n/a | 3.500 | 210 | 125 | 82 | 305 | 244 |
+| 2026-11-17T18:01:00Z | 148 | n/a | 3.520 | 215 | 126 | 84 | 310 | 242 |
+| ... | ... | ... | ... | ... | ... | ... | ... | ... |
 
 **Notes:**
 - **Altitude**: Shows current altitude at each sample point, sourced from FIT record data
-- **Data source**: Prefers enhanced altitude (field 253) over regular altitude (field 19)
+- **Data source**: Prefers enhanced altitude over regular altitude
 - **Cadence**: Shows cadence in RPM when available; `n/a` indicates no cadence sensor or zero value
+- **Running Power**: Shows watts for activities with power data; `n/a` when absent
 - **Ground Contact Time**: Shows stance time in milliseconds for running activities; `n/a` indicates the field is not populated
 
 The full downsampled series is also returned as structured JSON in the tool result.
