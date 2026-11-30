@@ -32,11 +32,11 @@ by date range.
 tool error before any request is made.
 
 ```
-| Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |
-|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-17 18:35 | Mid Sussex - Base | running | 7.97 km | 52:02 | 6:32/km | 152 | 127 m | 3.3 | 0.0 | n/a |
-| 2026-11-17 12:28 | Mid Sussex Walking | walking | 1.56 km | 19:58 | 12:46/km | 95 | 19 m | 0.3 | 0.0 | n/a |
-| 2026-11-16 17:20 | Basecamp Spin | cycling | 22.5 km | 58:00 | n/a | n/a | 45 m | n/a | n/a | 230 |
+| Activity ID | Date | Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 25112214606 | 2026-11-17 18:35 | Mid Sussex - Base | running | 7.97 km | 52:02 | 6:32/km | 152 | 127 m | 3.3 | 0.0 |
+| 25107917307 | 2026-11-17 12:28 | Mid Sussex Walking | walking | 1.56 km | 19:58 | 12:46/km | 95 | 19 m | 0.3 | 0.0 |
+| 25100478584 | 2026-11-16 17:45 | Mid Sussex - Base | running | 10.01 km | 1:03:39 | 6:22/km | 157 | 134 m | 3.5 | 0.0 |
 
 **Notes:**
 - Running power (watts) calculated by Garmin using GPS, elevation, and stride dynamics
@@ -96,7 +96,8 @@ returns a markdown summary with JSON structured data. The tool:
     }
   }
 }
-```n
+```
+
 **Example without column selection (all columns):**
 
 ```json
@@ -107,7 +108,7 @@ returns a markdown summary with JSON structured data. The tool:
     "sample_seconds": 60
   }
 }
-``` |
+```
 
 **Example response:**
 

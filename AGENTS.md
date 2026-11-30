@@ -94,8 +94,9 @@ API default is 99), and empty dates are omitted.
 ## Activity Table Output
 
 `renderActivitiesTable([]Activity) string` renders a markdown table — the
-tool's text result. Columns: Date | Activity | Type | Distance | Duration |
-Avg Pace | Avg HR | Elevation | Aerobic TE | Anaerobic TE.
+tool's text result. Columns (11, including Activity ID): Activity ID | Date |
+Activity | Type | Distance | Duration | Avg Pace | Avg HR | Elevation |
+Aerobic TE | Anaerobic TE.
 
 ### Stream Summary Output
 
@@ -171,7 +172,6 @@ Functions by file:
   `activityQueryParams(count, startDate, endDate)` (query map builder),
   `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
   (POST/GET helpers on a shared `httpClient` with 30s timeout)
-  non-existent message 219, as older code did) finds no records.
 - **activity.go** — `renderActivitiesTable([]Activity) string` (header,
   separator, one row per activity; escapes `|` in names), plus
   `formatDuration`, `formatPace`, `formatDate`, `formatOptional` (see table
@@ -292,14 +292,8 @@ and gotchas, not restatements of the code.
 
 ## Tool Description Maintenance
 
-When updating tool descriptions in , ensure the description string includes all decoded metrics:
-- heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power
-
-The tool description appears in MCP client tool lists and should be kept consistent with README.md.
-
-## Tool Description Maintenance
-
-When updating the `get_activity_streams` tool description in `server.go`, ensure it includes:
+When updating the `get_activity_streams` tool description in `server.go`,
+ensure it includes all decoded metrics:
 - heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power
 
 The tool description appears in MCP client tool lists and should be kept consistent with README.md and AGENTS.md.
