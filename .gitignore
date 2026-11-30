@@ -1,5 +1,6 @@
 # Build artifacts
 bin/
+/garmin-connect-mcp
 *.exe
 *.dll
 
@@ -10,6 +11,8 @@ bin/
 *.tmp
 *.bak
 *.cache
+*.fit
+*.out
 .idea/
 .vscode/settings.json
 
@@ -22,5 +25,3 @@ Thumbs.db
 
 # Local test scripts (not part of the server)
 scripts/
-
-samples/
