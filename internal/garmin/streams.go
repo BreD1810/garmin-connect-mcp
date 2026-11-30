@@ -166,110 +166,155 @@ func downloadHeaders() http.Header {
 	}
 }
 
+// downsampleRecords selects one record per sample window and builds the
+// activity summary. The first record is always included, so a stream shorter
+// than one window still yields a point.
 func downsampleRecords(records []recordSample, sampleSecs int, activityID int) StreamSummary {
 	if len(records) == 0 {
 		return StreamSummary{}
 	}
+	return buildSummary(records, samplePoints(records, sampleSecs), sampleSecs, activityID)
+}
 
-	var points []StreamPoint
-	var hrSum float64
-	var cadenceSum float64
-	var gctSum float64
-	maxHR := 0
-	maxCadence := 0
-
-	last := records[0]
-	points = append(points, StreamPoint{Timestamp: last.Timestamp.Format(time.RFC3339), HeartRate: int(last.HeartRate), Cadence: int(last.Cadence), Speed: math.Round(last.Speed*1000) / 1000, Distance: math.Round(last.Distance*10) / 10, VerticalOscillation: math.Round(last.VerticalOscillation*10) / 10, RunningPower: int(last.RunningPower), GroundContactTime: math.Round(last.GroundContactTime)})
-	hrSum += float64(last.HeartRate)
-	if last.HeartRate > maxHR {
-		maxHR = last.HeartRate
-	}
-	cadenceSum += float64(last.Cadence)
-	if last.Cadence > maxCadence {
-		maxCadence = last.Cadence
-	}
-	gctSum += last.GroundContactTime
-	next := last.Timestamp.Add(time.Duration(sampleSecs) * time.Second)
+// samplePoints converts records to table rows, keeping the first record and
+// then the first record at or after each sampleSecs window.
+func samplePoints(records []recordSample, sampleSecs int) []StreamPoint {
+	points := make([]StreamPoint, 0, len(records))
+	points = append(points, newStreamPoint(records[0]))
+	next := records[0].Timestamp.Add(time.Duration(sampleSecs) * time.Second)
 
 	for _, r := range records[1:] {
-		if !r.Timestamp.Before(next) {
-			p := StreamPoint{Timestamp: r.Timestamp.Format(time.RFC3339), HeartRate: int(r.HeartRate), Cadence: int(r.Cadence), Speed: math.Round(r.Speed*1000) / 1000, Distance: math.Round(r.Distance*10) / 10, VerticalOscillation: math.Round(r.VerticalOscillation*10) / 10, RunningPower: int(r.RunningPower), GroundContactTime: math.Round(r.GroundContactTime)}
-			points = append(points, p)
-			hrSum += float64(r.HeartRate)
-			if r.HeartRate > maxHR {
-				maxHR = r.HeartRate
+		if r.Timestamp.Before(next) {
+			continue
+		}
+		points = append(points, newStreamPoint(r))
+		next = r.Timestamp.Add(time.Duration(sampleSecs) * time.Second)
+	}
+	return points
+}
+
+// newStreamPoint converts one decoded record to a table row at the precision
+// the markdown output uses.
+func newStreamPoint(r recordSample) StreamPoint {
+	return StreamPoint{
+		Timestamp:           r.Timestamp.Format(time.RFC3339),
+		HeartRate:           r.HeartRate,
+		Cadence:             r.Cadence,
+		Speed:               roundTo(r.Speed, 3),
+		Distance:            roundTo(r.Distance, 1),
+		VerticalOscillation: roundTo(r.VerticalOscillation, 1),
+		RunningPower:        r.RunningPower,
+		GroundContactTime:   roundTo(r.GroundContactTime, 0),
+	}
+}
+
+// streamStats accumulates aggregate metrics over the sampled points. Cadence,
+// running power, and ground contact time average only non-zero points so a
+// missing sensor does not drag the average down.
+type streamStats struct {
+	hrSum        float64
+	maxHR        int
+	cadenceSum   float64
+	cadenceCount int
+	maxCadence   int
+	powerSum     int
+	powerCount   int
+	maxPower     int
+	gctSum       float64
+	gctCount     int
+	maxGCT       int
+}
+
+// accumulateStreamStats sums the sampled points into aggregate statistics.
+func accumulateStreamStats(points []StreamPoint) streamStats {
+	var stats streamStats
+	for _, p := range points {
+		stats.hrSum += float64(p.HeartRate)
+		if p.HeartRate > stats.maxHR {
+			stats.maxHR = p.HeartRate
+		}
+
+		if p.Cadence > 0 {
+			stats.cadenceSum += float64(p.Cadence)
+			stats.cadenceCount++
+			if p.Cadence > stats.maxCadence {
+				stats.maxCadence = p.Cadence
 			}
-			cadenceSum += float64(r.Cadence)
-			if r.Cadence > maxCadence {
-				maxCadence = r.Cadence
+		}
+
+		if p.RunningPower > 0 {
+			stats.powerSum += p.RunningPower
+			stats.powerCount++
+			if p.RunningPower > stats.maxPower {
+				stats.maxPower = p.RunningPower
 			}
-			gctSum += r.GroundContactTime
-			next = r.Timestamp.Add(time.Duration(sampleSecs) * time.Second)
+		}
+
+		if p.GroundContactTime > 0 {
+			stats.gctSum += p.GroundContactTime
+			stats.gctCount++
+			if gct := int(math.Round(p.GroundContactTime)); gct > stats.maxGCT {
+				stats.maxGCT = gct
+			}
 		}
 	}
+	return stats
+}
 
-	startTime := records[0].Timestamp
-	endTime := records[len(records)-1].Timestamp
+// buildSummary combines the sampled points with statistics derived from the
+// full record stream.
+func buildSummary(records []recordSample, points []StreamPoint, sampleSecs int, activityID int) StreamSummary {
+	stats := accumulateStreamStats(points)
+	first, last := records[0], records[len(records)-1]
 
 	// FIT record distance is cumulative from the activity start, so the total
 	// is the final value — not a sum of the sampled cumulative readings.
-	distance := records[len(records)-1].Distance
-	elevation := records[len(records)-1].Elevation
-	elapsed := endTime.Sub(startTime).Seconds()
+	distance := last.Distance
+	elevation := last.Elevation
+	elapsed := last.Timestamp.Sub(first.Timestamp).Seconds()
 	avgSpeed := 0.0
 	if elapsed > 0 {
-		avgSpeed = math.Round(distance/elapsed*100) / 100
+		avgSpeed = roundTo(distance/elapsed, 2)
 	}
 
-	// Calculate average cadence (only if we have valid cadence data, i.e., not all zeros)
-	validCadencePoints := 0
-	for _, p := range points {
-		if p.Cadence > 0 {
-			validCadencePoints++
-		}
-	}
 	avgCadence := 0.0
-	if validCadencePoints > 0 {
-		avgCadence = math.Round(cadenceSum/float64(validCadencePoints)*10) / 10
+	if stats.cadenceCount > 0 {
+		avgCadence = roundTo(stats.cadenceSum/float64(stats.cadenceCount), 1)
 	}
 
-	// Calculate average running power (only if we have valid power data, i.e., not all zeros)
-	validPowerPoints := 0
-	powerSum := 0
-	for _, p := range points {
-		if p.RunningPower > 0 {
-			validPowerPoints++
-			powerSum += p.RunningPower
-		}
-	}
 	avgRunningPower := 0
-	maxRunningPower := 0
-	if validPowerPoints > 0 {
-		avgRunningPower = int(math.Round(float64(powerSum) / float64(validPowerPoints)))
-		for _, p := range points {
-			if p.RunningPower > maxRunningPower {
-				maxRunningPower = p.RunningPower
-			}
-		}
+	if stats.powerCount > 0 {
+		avgRunningPower = int(math.Round(float64(stats.powerSum) / float64(stats.powerCount)))
 	}
 
-	// Calculate average ground contact time (only if we have valid GCT data)
-	validGCTPoints := 0
-	for _, p := range points {
-		if p.GroundContactTime > 0 {
-			validGCTPoints++
-		}
-	}
 	avgGCT := 0.0
-	maxGCT := 0
-	if validGCTPoints > 0 {
-		avgGCT = math.Round(gctSum / float64(validGCTPoints))
-		for _, p := range points {
-			if p.GroundContactTime > float64(maxGCT) {
-				maxGCT = int(math.Round(p.GroundContactTime))
-			}
-		}
+	if stats.gctCount > 0 {
+		avgGCT = roundTo(stats.gctSum/float64(stats.gctCount), 0)
 	}
 
-	return StreamSummary{ActivityID: activityID, SampleSecs: sampleSecs, PointCount: len(points), Start: startTime, End: endTime, AvgHR: math.Round(hrSum/float64(len(points))*10) / 10, MaxHR: maxHR, AvgSpeedMPS: avgSpeed, Distance: math.Round(distance*10) / 10, Elevation: math.Round(elevation*10) / 10, AvgCadenceRPM: avgCadence, MaxCadenceRPM: maxCadence, AvgRunningPower: avgRunningPower, MaxRunningPower: maxRunningPower, AvgGroundContactTime: avgGCT, MaxGroundContactTime: maxGCT, Points: points}
+	return StreamSummary{
+		ActivityID:           activityID,
+		SampleSecs:           sampleSecs,
+		PointCount:           len(points),
+		Start:                first.Timestamp,
+		End:                  last.Timestamp,
+		AvgHR:                roundTo(stats.hrSum/float64(len(points)), 1),
+		MaxHR:                stats.maxHR,
+		AvgSpeedMPS:          avgSpeed,
+		Distance:             roundTo(distance, 1),
+		Elevation:            roundTo(elevation, 1),
+		AvgCadenceRPM:        avgCadence,
+		MaxCadenceRPM:        stats.maxCadence,
+		AvgRunningPower:      avgRunningPower,
+		MaxRunningPower:      stats.maxPower,
+		AvgGroundContactTime: avgGCT,
+		MaxGroundContactTime: stats.maxGCT,
+		Points:               points,
+	}
+}
+
+// roundTo rounds v to the given number of decimal places.
+func roundTo(v float64, places int) float64 {
+	factor := math.Pow10(places)
+	return math.Round(v*factor) / factor
 }
