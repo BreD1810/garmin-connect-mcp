@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -117,7 +116,7 @@ func FetchActivityStreams(ctx context.Context, activityID, sampleSecs int) (*Str
 		return nil, fmt.Errorf("%w for activity %d", ErrNoRecordStream, activityID)
 	}
 
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Found %d records to downsample\n", len(records)))
+	logger.Debug("decoded record stream", "activity_id", activityID, "records", len(records))
 	summary := downsampleRecords(records, sampleSecs, activityID)
 	return &summary, nil
 }
@@ -133,9 +132,12 @@ func downloadFIT(ctx context.Context, activityID int, token string) ([]byte, err
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		os.Stderr.WriteString(fmt.Sprintf("DEBUG: Download failed with status=%s and body=%s\n", resp.Status, string(body)))
-		return nil, fmt.Errorf("download activity %d failed: %s (body: %s)", activityID, resp.Status, string(body))
+		logger.Debug("activity download failed",
+			"activity_id", activityID,
+			"status", resp.Status,
+			"body", readErrorBody(resp.Body),
+		)
+		return nil, fmt.Errorf("download activity %d failed: %s", activityID, resp.Status)
 	}
 
 	fitBytes, err := io.ReadAll(resp.Body)
@@ -143,7 +145,7 @@ func downloadFIT(ctx context.Context, activityID int, token string) ([]byte, err
 		return nil, fmt.Errorf("read response body: %w", err)
 	}
 
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Downloaded %d bytes for activity %d\n", len(fitBytes), activityID))
+	logger.Debug("downloaded activity file", "activity_id", activityID, "bytes", len(fitBytes))
 	return decompressFIT(fitBytes)
 }
 

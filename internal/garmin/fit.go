@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"strings"
 	"time"
 
@@ -39,22 +38,21 @@ func decompressFIT(data []byte) ([]byte, error) {
 
 	switch {
 	case bytes.HasPrefix(data, gzipMagic):
-		os.Stderr.WriteString("DEBUG: Response appears to be gzip compressed, decompressing...\n")
 		gunzipped, err := gunzip(data)
 		if err != nil {
 			return nil, fmt.Errorf("decompress fit file: %w", err)
 		}
-		os.Stderr.WriteString(fmt.Sprintf("DEBUG: After decompression, length=%d bytes\n", len(gunzipped)))
+		logger.Debug("decompressed gzip FIT payload", "bytes", len(gunzipped))
 		return gunzipped, nil
 	case bytes.HasPrefix(data, zipMagic):
-		os.Stderr.WriteString("DEBUG: Response appears to be a ZIP archive\n")
+		logger.Debug("extracting FIT file from ZIP archive")
 		fit, err := readFitFromZip(data)
 		if err != nil {
 			return nil, fmt.Errorf("extract fit from zip: %w", err)
 		}
 		return fit, nil
 	default:
-		os.Stderr.WriteString("DEBUG: Response is not gzip or ZIP (likely raw FIT), proceeding with decode...\n")
+		logger.Debug("payload is not gzip or ZIP; assuming raw FIT")
 		return data, nil
 	}
 }
@@ -63,13 +61,12 @@ func decompressFIT(data []byte) ([]byte, error) {
 // usable timestamp.
 func decodeRecords(fitBytes []byte) ([]recordSample, error) {
 	if len(fitBytes) == 0 {
-		os.Stderr.WriteString("DEBUG: No FIT bytes to decode\n")
+		logger.Debug("no FIT bytes to decode")
 		return nil, nil
 	}
 
 	var records []recordSample
 	dec := decoder.New(bytes.NewReader(fitBytes))
-	os.Stderr.WriteString("DEBUG: FIT decoder created, starting decode\n")
 	for dec.Next() {
 		fit, err := dec.Decode()
 		if err != nil {
@@ -86,7 +83,7 @@ func decodeRecords(fitBytes []byte) ([]recordSample, error) {
 			}
 		}
 	}
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Decoding complete, found %d record stream messages (MesgNumRecord=%d)\n", len(records), typedef.MesgNumRecord))
+	logger.Debug("decoded FIT record messages", "records", len(records), "message_num", typedef.MesgNumRecord)
 	return records, nil
 }
 
@@ -115,7 +112,7 @@ func readFitFromZip(data []byte) ([]byte, error) {
 	if target == nil {
 		return nil, fmt.Errorf("zip archive contains no .fit file")
 	}
-	os.Stderr.WriteString(fmt.Sprintf("DEBUG: Extracted FIT file from ZIP, length=%d bytes\n", len(target)))
+	logger.Debug("extracted FIT file from ZIP", "bytes", len(target))
 	return target, nil
 }
 

@@ -13,7 +13,7 @@ the JWT in memory, and serves two tools over stdio.
 - Fetches a personal API token and caches it in memory for 24 hours
 - Reads the API key from `GARMIN_API_KEY`, falling back to a `.env` file
 - Failures (missing key, Garmin errors) surface as tool errors, never crash the server
-- Diagnostics go to stderr; stdout carries the JSON-RPC stream only
+- Diagnostics go to stderr via `log/slog`; stdout carries the JSON-RPC stream only. Set `GARMIN_LOG_LEVEL=debug` for verbose request/FIT decode logs
 
 ## Tools
 
@@ -252,8 +252,10 @@ curl -X POST 'https://personal.connectapi.garmin.com/personalapitoken-service/pe
 ## Security
 
 - Never commit `.env` — it is gitignored; keep it at `chmod 600 .env`
-- API keys and tokens are only ever printed to stderr, and the key is truncated
-  to its first 8 characters
+- API keys and tokens are only ever logged to stderr at debug level, and the key
+  is truncated to its first 8 characters
+- Failed response bodies are truncated for debug logs and never included in
+  returned errors
 - The JWT lives in process memory only; nothing is persisted to disk
 - stdout is the MCP protocol channel — the server never writes anything else
   there

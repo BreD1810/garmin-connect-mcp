@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,13 +116,19 @@ func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getAct
 	}, summary, nil
 }
 
-// NewServer builds the MCP server with both Garmin tools registered.
+// NewServer builds the MCP server with both Garmin tools registered. It uses
+// the process-wide slog logger for both SDK and Garmin client diagnostics;
+// main configures that logger to write to stderr.
 func NewServer() *mcp.Server {
+	logger := slog.Default()
+	garmin.SetLogger(logger)
+
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "garmin-connect",
 		Title:   "Garmin Connect",
 		Version: serverVersion,
 	}, &mcp.ServerOptions{
+		Logger: logger,
 		Instructions: "Access to the authenticated user's Garmin Connect activity history. " +
 			"Use list_activities to fetch recent workouts, optionally filtered by date range; " +
 			"results are a markdown table in metric units " +

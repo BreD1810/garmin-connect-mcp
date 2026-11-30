@@ -175,7 +175,8 @@ Functions by file:
   on expiry), `getApiKeyFromFile()` (`.env` → env var),
   `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)` /
   `makeDownloadRequest(ctx, ...)` (POST/GET helpers on a shared `httpClient`
-  with 30s timeout)
+  with 30s timeout), `SetLogger` (package `slog` logger, discarded by default),
+  `readErrorBody`/`snippet` (bounded response-body excerpts for debug logs)
 - **internal/garmin/activities.go** — `FetchActivities(ctx, count, startDate,
   endDate)` (authenticated activity list fetch; `count <= 0` → no limit
   param), `activityQueryParams(count, startDate, endDate)` (query map
@@ -258,6 +259,7 @@ The response contains:
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `GARMIN_API_KEY` | Yes | Personal API key (from `.env` or environment) |
+| `GARMIN_LOG_LEVEL` | No | stderr `slog` level: `debug`, `info` (default), `warn`, `error` |
 
 For MCP clients, set the key in the client's `env` block — the client's
 working directory is usually not the repo, so `.env` won't be found.
@@ -265,9 +267,20 @@ working directory is usually not the repo, so `.env` won't be found.
 ## Security
 
 - `.env` is gitignored; keep permissions at 600 and never commit it
-- Never log API keys (only the first 8 chars are echoed, to stderr)
+- Never log API keys (only the first 8 chars are logged, at debug level, to stderr)
 - JWT lives in process memory only — no file persistence
 - stdout carries JSON-RPC only; diagnostics go to stderr
+
+## Logging
+
+`main()` installs a `log/slog` text handler on stderr (level from
+`GARMIN_LOG_LEVEL`, default `info`) and sets it as the default logger.
+`NewServer()` passes it to both `mcp.ServerOptions.Logger` and
+`garmin.SetLogger`, so SDK and Garmin client diagnostics share one stream.
+Request/FIT-decode details are `slog` debug messages. Failed response bodies
+are read through `io.LimitReader` (512-byte snippet for debug logs only) and
+kept out of returned errors. The Garmin package's logger defaults to
+`slog.DiscardHandler`, so it stays quiet when used as a library.
 
 ## Error Handling
 
