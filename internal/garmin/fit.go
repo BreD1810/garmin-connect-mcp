@@ -102,9 +102,12 @@ func readFitFromZip(data []byte) ([]byte, error) {
 			return nil, fmt.Errorf("open zip entry %q: %w", f.Name, err)
 		}
 		b, err := io.ReadAll(rc)
-		rc.Close()
+		closeErr := rc.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read zip entry %q: %w", f.Name, err)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close zip entry %q: %w", f.Name, closeErr)
 		}
 		target = b
 		break
@@ -198,7 +201,7 @@ func gunzip(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	var buf bytes.Buffer
 	if _, err := buf.ReadFrom(reader); err != nil {

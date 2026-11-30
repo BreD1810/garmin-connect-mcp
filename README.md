@@ -141,6 +141,7 @@ The full downsampled series is also returned as structured JSON in the tool resu
 
 - **Go 1.27.4+** (per `go.mod`)
 - **[just](https://github.com/casey/just)** (optional, for the `just` recipes)
+- **[golangci-lint](https://golangci-lint.run/)** (optional, for `just lint`)
 - A Garmin Connect personal API key from [connectapi.garmin.com](https://connectapi.garmin.com/)
 
 ## Quick Start
@@ -154,6 +155,7 @@ cp .env.example .env
 
 just build               # build to bin/garmin-connect-mcp
 just test                # run tests
+just lint                # run golangci-lint
 just smoke               # verify the stdio handshake + tools/list
 ```
 
@@ -192,6 +194,7 @@ claude mcp add garmin-connect -e GARMIN_API_KEY=your-key -- \
 just --list   # see available commands
 just run      # run the MCP server on stdio (Ctrl-C to stop)
 just test     # run the test suite (no network calls)
+just lint     # run golangci-lint
 just build    # build bin/garmin-connect-mcp
 just smoke    # pipe initialize + tools/list through the built binary
 ```
@@ -200,6 +203,7 @@ just smoke    # pipe initialize + tools/list through the built binary
 
 ```bash
 go test ./...
+just lint     # requires golangci-lint
 ```
 
 Two kinds of tests, neither making network calls:

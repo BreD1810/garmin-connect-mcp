@@ -129,7 +129,7 @@ func downloadFIT(ctx context.Context, activityID int, token string) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("download activity %d: %w", activityID, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		logger.Debug("activity download failed",

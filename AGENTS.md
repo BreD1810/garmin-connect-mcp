@@ -202,6 +202,7 @@ in-flight requests.
 just build   # go build -o bin/garmin-connect-mcp ./cmd/garmin-connect-mcp
 just run     # go run ./cmd/garmin-connect-mcp (stdio)
 just test    # go test ./... (no network calls)
+just lint    # golangci-lint run
 just smoke   # pipe initialize + tools/list through the built binary
 ```
 
@@ -289,6 +290,9 @@ them as tool execution errors (`isError: true`). The server never exits on
 tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
+
+`just test` runs the suite; `just lint` runs `golangci-lint run` (errcheck,
+staticcheck, and the default linter set). Both must pass before committing.
 
 - **internal/garmin/render_test.go** renders `testdata/list-activities.json` and
   asserts exact table rows, plus pace/duration edge cases and stream rendering —

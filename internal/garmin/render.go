@@ -60,7 +60,7 @@ func RenderActivitiesTable(activities []Activity) string {
 
 	for _, a := range activities {
 		name := strings.ReplaceAll(a.ActivityName, "|", "\\|")
-		sb.WriteString(fmt.Sprintf("| %d | %s | %s | %s | %.2f km | %s | %s | %s | %.0f m | %s | %s |\n",
+		fmt.Fprintf(&sb, "| %d | %s | %s | %s | %.2f km | %s | %s | %s | %.0f m | %.1f | %.1f |\n",
 			a.ActivityID,
 			formatDate(a.StartTimeLocal),
 			name,
@@ -70,9 +70,9 @@ func RenderActivitiesTable(activities []Activity) string {
 			formatPace(a.AverageSpeed),
 			formatOptional(a.AverageHR, "%.0f"),
 			a.ElevationGain,
-			fmt.Sprintf("%.1f", a.AerobicTrainingEffect),
-			fmt.Sprintf("%.1f", a.AnaerobicTrainingEffect),
-		))
+			a.AerobicTrainingEffect,
+			a.AnaerobicTrainingEffect,
+		)
 	}
 
 	return sb.String()
@@ -91,10 +91,10 @@ func RenderStreamsMarkdown(s *StreamSummary, columns ColumnSelector) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("## Activity %d — Stream Summary\n\n", s.ActivityID))
-	sb.WriteString(fmt.Sprintf("- **Samples:** %d (one every %ds)\n", s.PointCount, s.SampleSecs))
-	sb.WriteString(fmt.Sprintf("- **Period:** %s → %s\n", s.Start.Format(time.RFC3339), s.End.Format(time.RFC3339)))
-	sb.WriteString(fmt.Sprintf("- **Avg HR:** %.0f bpm | **Max HR:** %d bpm\n", s.AvgHR, s.MaxHR))
+	fmt.Fprintf(&sb, "## Activity %d — Stream Summary\n\n", s.ActivityID)
+	fmt.Fprintf(&sb, "- **Samples:** %d (one every %ds)\n", s.PointCount, s.SampleSecs)
+	fmt.Fprintf(&sb, "- **Period:** %s → %s\n", s.Start.Format(time.RFC3339), s.End.Format(time.RFC3339))
+	fmt.Fprintf(&sb, "- **Avg HR:** %.0f bpm | **Max HR:** %d bpm\n", s.AvgHR, s.MaxHR)
 	cadenceStr := ""
 	if s.AvgCadenceRPM > 0 {
 		cadenceStr = fmt.Sprintf(" | **Avg Cadence:** %.1f rpm | **Max Cadence:** %d rpm", s.AvgCadenceRPM, s.MaxCadenceRPM)
@@ -103,7 +103,7 @@ func RenderStreamsMarkdown(s *StreamSummary, columns ColumnSelector) string {
 	if s.AvgRunningPower > 0 {
 		powerStr = fmt.Sprintf("\n- **Avg Running Power:** %d W | **Max Running Power:** %d W", s.AvgRunningPower, s.MaxRunningPower)
 	}
-	sb.WriteString(fmt.Sprintf("- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m%s\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation, cadenceStr))
+	fmt.Fprintf(&sb, "- **Avg Speed:** %.2f m/s | **Distance:** %.1f km | **Elevation:** %.0f m%s\n", s.AvgSpeedMPS, s.Distance/1000.0, s.Elevation, cadenceStr)
 	if powerStr != "" {
 		sb.WriteString(powerStr)
 	}
@@ -143,12 +143,12 @@ func RenderStreamsMarkdown(s *StreamSummary, columns ColumnSelector) string {
 		colNames = append(colNames, "GCT (ms)")
 	}
 
-	sb.WriteString(fmt.Sprintf("\n### Downsampled Records\n\n| %s |\n", strings.Join(colNames, " | ")))
+	fmt.Fprintf(&sb, "\n### Downsampled Records\n\n| %s |\n", strings.Join(colNames, " | "))
 	separators := make([]string, len(colNames))
 	for i := range separators {
 		separators[i] = "---"
 	}
-	sb.WriteString(fmt.Sprintf("| %s |\n", strings.Join(separators, " | ")))
+	fmt.Fprintf(&sb, "| %s |\n", strings.Join(separators, " | "))
 	// Build each row with proper markdown table formatting: | col1 | col2 | ...
 	for _, p := range s.Points {
 		line := "|"

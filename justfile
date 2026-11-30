@@ -9,6 +9,10 @@ run:
 test:
     go test ./...
 
+# Run the linter (golangci-lint must be installed)
+lint:
+    golangci-lint run
+
 # Build the server binary to bin/garmin-connect-mcp
 build:
     go build -o bin/garmin-connect-mcp ./cmd/garmin-connect-mcp
