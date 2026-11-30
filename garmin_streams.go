@@ -32,7 +32,9 @@ const (
 var downloadClient = &http.Client{Timeout: 30 * time.Second}
 
 // columnSelector defines which columns to include in the output table.
-// Omit this field entirely to get all columns by default.
+// The zero value means "all columns": omit this field entirely to get the
+// full table, preserving the default behaviour for callers that predate
+// column filtering.
 type columnSelector struct {
 	Timestamp           bool `json:"timestamp,omitempty" jsonschema:"include ISO8601 UTC timestamp in table"`
 	HeartRate           bool `json:"heart_rate,omitempty" jsonschema:"include heart rate (bpm)"`
@@ -43,6 +45,21 @@ type columnSelector struct {
 	VerticalOscillation bool `json:"vertical_oscillation,omitempty" jsonschema:"include vertical oscillation (mm)"`
 	RunningPower        bool `json:"running_power,omitempty" jsonschema:"include running power (W, n/a when absent)"`
 	GroundContactTime   bool `json:"ground_contact_time,omitempty" jsonschema:"include ground contact time (ms, n/a when absent)"`
+}
+
+// allColumns returns a selector with every column enabled.
+func allColumns() columnSelector {
+	return columnSelector{
+		Timestamp:           true,
+		HeartRate:           true,
+		Cadence:             true,
+		Speed:               true,
+		Distance:            true,
+		Elevation:           true,
+		VerticalOscillation: true,
+		RunningPower:        true,
+		GroundContactTime:   true,
+	}
 }
 
 type getActivityStreamsArgs struct {
@@ -400,7 +417,13 @@ func downsampleRecords(records []recordSample, sampleSecs int, activityID int) s
 }
 
 // renderStreamsMarkdown generates a markdown summary with optional column filtering.
+// A zero-value selector enables all columns, so omitting the columns argument
+// keeps the full-table default.
 func renderStreamsMarkdown(s *streamSummary, columns columnSelector) string {
+	if columns == (columnSelector{}) {
+		columns = allColumns()
+	}
+
 	if len(s.Points) == 0 {
 		return fmt.Sprintf("## Activity %d — Stream Summary\n\nNo data points found.", s.ActivityID)
 	}
@@ -458,11 +481,12 @@ func renderStreamsMarkdown(s *streamSummary, columns columnSelector) string {
 		colNames = append(colNames, "GCT (ms)")
 	}
 
-	if len(colNames) == 0 {
-		return fmt.Sprintf("## Activity %d — Stream Summary\n\nNo data points found.", s.ActivityID)
-	}
-
 	sb.WriteString(fmt.Sprintf("\n### Downsampled Records\n\n| %s |\n", strings.Join(colNames, " | ")))
+	separators := make([]string, len(colNames))
+	for i := range separators {
+		separators[i] = "---"
+	}
+	sb.WriteString(fmt.Sprintf("| %s |\n", strings.Join(separators, " | ")))
 	// Build each row with proper markdown table formatting: | col1 | col2 | ...
 	for _, p := range s.Points {
 		line := "|"

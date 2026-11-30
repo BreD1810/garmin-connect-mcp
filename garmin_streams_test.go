@@ -300,6 +300,11 @@ func TestRenderStreamsMarkdownAllColumns(t *testing.T) {
 		t.Errorf("Output missing expected header columns")
 	}
 
+	// Verify the markdown table has a separator row matching the column count.
+	if !strings.Contains(output, "| --- | --- | --- | --- | --- | --- | --- | --- | --- |") {
+		t.Errorf("Output missing markdown table separator row")
+	}
+
 	// Verify data rows contain all column values
 	if !strings.Contains(output, "| 2026-11-19T18:00:00Z | 140 | n/a | 3.500 | 105 |") {
 		t.Errorf("Output missing expected data row for first record")
@@ -418,5 +423,36 @@ func TestRenderStreamsMarkdownTimestampOnly(t *testing.T) {
 	expectedRow := "| 2026-11-19T18:00:00Z"
 	if !strings.Contains(output, expectedRow) {
 		t.Errorf("Output should contain data row with only timestamp")
+	}
+}
+
+// TestRenderStreamsMarkdownZeroSelectorDefaultsToAll guards the regression where
+// omitting the columns argument (a zero-value selector) produced an empty header
+// and the misleading "No data points found." message.
+func TestRenderStreamsMarkdownZeroSelectorDefaultsToAll(t *testing.T) {
+	base := time.Date(2026, 11, 19, 18, 0, 0, 0, time.UTC)
+	records := []recordSample{
+		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
+	}
+
+	s := downsampleRecords(records, 60, 103)
+	output := renderStreamsMarkdown(&s, columnSelector{})
+
+	wantHeader := "| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | " +
+		"Altitude (m) | Vertical Oscillation (mm) | Running Power (W) | GCT (ms) |"
+	if !strings.Contains(output, wantHeader) {
+		t.Errorf("zero selector should enable all columns; output:\n%s", output)
+	}
+	if strings.Contains(output, "No data points found") {
+		t.Errorf("zero selector should render data, got:\n%s", output)
+	}
+}
+
+// TestAllColumns ensures allColumns enables every metric.
+func TestAllColumns(t *testing.T) {
+	c := allColumns()
+	if !c.Timestamp || !c.HeartRate || !c.Cadence || !c.Speed || !c.Distance ||
+		!c.Elevation || !c.VerticalOscillation || !c.RunningPower || !c.GroundContactTime {
+		t.Errorf("allColumns() = %+v, want every field true", c)
 	}
 }
