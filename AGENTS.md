@@ -16,24 +16,28 @@ Exposes two tools:
 
 ```
 garmin-connect-mcp/
-├── main.go               # Entry point: signal handling + server.Run
-├── server.go             # MCP server + tool registration
-├── garmin.go             # Garmin HTTP client: fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records (heart rate, speed, distance, altitude, cadence, vertical oscillation, running power, ground contact time)
-├── token.go              # API key loading + JWT fetch/cache
-├── activity.go           # Activity type, formatters, markdown table
-├── server_test.go        # Integration tests (SDK in-memory transports)
-├── activity_test.go      # Unit tests (table rendering/formatting)
-├── garmin_test.go        # Unit tests (query parameter building)
-├── justfile              # run/test/build/smoke recipes
-├── .env.example          # Template; copy to .env (gitignored)
+├── cmd/garmin-connect-mcp/
+│   └── main.go               # Entry point: signal handling + server.Run
+├── internal/garmin/
+│   ├── client.go             # Shared HTTP client, token cache, request helpers
+│   ├── activities.go         # Activity type, FetchActivities, query params
+│   ├── streams.go            # ColumnSelector, stream types, FetchActivityStreams, downsampling
+│   ├── fit.go                # FIT decode, record extraction, gzip/ZIP unwrapping
+│   ├── render.go             # Markdown tables + formatters
+│   ├── testdata/             # Captured API response used by tests
+│   └── *_test.go             # Unit tests for the garmin package
+├── internal/mcpserver/
+│   ├── server.go             # MCP server + tool registration/handlers
+│   └── server_test.go        # Integration tests (SDK in-memory transports)
+├── justfile                  # run/test/build/smoke recipes
+├── .env.example              # Template; copy to .env (gitignored)
 ├── README.md
 └── AGENTS.md
 ```
 
-## MCP Layer (server.go)
+## MCP Layer (internal/mcpserver/server.go)
 
-- `newServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
+- `NewServer()` — `mcp.NewServer(&mcp.Implementation{...}, &mcp.ServerOptions{...})`
   plus tool registrations for `list_activities` and `get_activity_streams`. Called
   by `main()` and tests.
 - `listActivities(ctx, req, listActivitiesArgs)` — tool handler. Runs
@@ -42,18 +46,20 @@ garmin-connect-mcp/
   returned as the handler's error, which the SDK turns into `isError: true`
   (tool execution error), not a protocol error.
 - `getActivityStreams(ctx, req, getActivityStreamsArgs)` — tool handler.
-  Downloads FIT file from Garmin Connect API, decodes record stream (including altitude, cadence),
-  downsamples records to one row every N seconds (default 60s), and returns
-  a markdown summary with JSON structured data. Errors (missing activity, auth
-  failure, decode errors) are returned as tool execution errors.
+  Calls `garmin.FetchActivityStreams` (download FIT, decode record stream,
+  downsample to one row every N seconds, default 60s) and returns a markdown
+  summary with JSON structured data. Errors (missing activity, auth failure,
+  decode errors) are returned as tool execution errors; a file with no record
+  messages yields a friendly "No record stream found" text result.
 - `listActivitiesArgs.normalizedLimit()` — `limit` is optional; ≤0 → 0,
   which omits the query param so Garmin's API default of 99 applies;
-  >500 → 500 (`maxActivityLimit`).
+  >500 → 500 (`garmin.MaxActivityLimit`).
 - `listActivitiesArgs.validate()` — `startDate`/`endDate` must each parse as
   `YYYY-MM-DD` (strict, zero-padded) when present, and `startDate` must not
   be after `endDate`. Returns an error before any network call.
-- `main()` (main.go) — `signal.NotifyContext` (SIGINT/SIGTERM) → `server.Run(ctx,
-  &mcp.StdioTransport{})`. Exits 1 only on unexpected errors.
+- `main()` (cmd/garmin-connect-mcp/main.go) — `signal.NotifyContext`
+  (SIGINT/SIGTERM) → `server.Run(ctx, &mcp.StdioTransport{})`. Exits 1 only on
+  unexpected errors.
 
 Input schemas are inferred from Go structs: a field is **required** unless its
 `json` tag has `omitempty`. The `jsonschema:"..."` tag sets the description.
@@ -165,15 +171,24 @@ The structured JSON result contains the full `[]streamPoint` slice.
 
 Functions by file:
 
-- **token.go** — `getTokenWithCache(ctx)` (cached JWT, fetches on expiry),
-  `getApiKeyFromFile()` (`.env` → env var)
-- **garmin.go** — `fetchActivities(ctx, count, startDate, endDate)`
-  (authenticated activity list fetch; `count <= 0` → no limit param),
-  `activityQueryParams(count, startDate, endDate)` (query map builder),
-  `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)`
-  (POST/GET helpers on a shared `httpClient` with 30s timeout)
-- **activity.go** — `renderActivitiesTable([]Activity) string` (header,
-  separator, one row per activity; escapes `|` in names), plus
+- **internal/garmin/client.go** — `getTokenWithCache(ctx)` (cached JWT, fetches
+  on expiry), `getApiKeyFromFile()` (`.env` → env var),
+  `makeRequest(ctx, ...)` / `makeAuthenticatedRequest(ctx, ...)` /
+  `makeDownloadRequest(ctx, ...)` (POST/GET helpers on a shared `httpClient`
+  with 30s timeout)
+- **internal/garmin/activities.go** — `FetchActivities(ctx, count, startDate,
+  endDate)` (authenticated activity list fetch; `count <= 0` → no limit
+  param), `activityQueryParams(count, startDate, endDate)` (query map
+  builder), `Activity` type, `MaxActivityLimit`
+- **internal/garmin/streams.go** — `FetchActivityStreams(ctx, activityID,
+  sampleSecs)` (download + decode + downsample; returns `ErrNoRecordStream`
+  when the file has no records), `downsampleRecords`, `StreamSummary`,
+  `StreamPoint`, `ColumnSelector`
+- **internal/garmin/fit.go** — `decodeRecords`, `extractRecord`,
+  `readFitFromZip`, `decompressFIT`, `gunzip`
+- **internal/garmin/render.go** — `RenderActivitiesTable([]Activity) string`
+  and `RenderStreamsMarkdown(*StreamSummary, ColumnSelector) string` (header,
+  separator, one row per activity/point; escapes `|` in names), plus
   `formatDuration`, `formatPace`, `formatDate`, `formatOptional` (see table
   above)
 
@@ -183,8 +198,8 @@ in-flight requests.
 ## Build & Run
 
 ```bash
-just build   # go build -o bin/garmin-connect-mcp .
-just run     # run the server on stdio
+just build   # go build -o bin/garmin-connect-mcp ./cmd/garmin-connect-mcp
+just run     # go run ./cmd/garmin-connect-mcp (stdio)
 just test    # go test ./... (no network calls)
 just smoke   # pipe initialize + tools/list through the built binary
 ```
@@ -262,18 +277,19 @@ tool failures; `main()` exits 1 only if the transport itself fails.
 
 ## Testing
 
-- **activity_test.go** renders `testdata/list-activities.json` and asserts
-  exact table rows, plus pace/duration edge cases — no network calls.
-- **server_test.go** connects an MCP client over `mcp.NewInMemoryTransports()`
-  and asserts both `list_activities` and `get_activity_streams` tools are
-  advertised; also unit-tests `normalizedLimit()` and `validate()` for
-  the activity list tool.
-- **garmin_test.go** unit-tests `activityQueryParams()` (notably: no `limit`
-  param when the limit is omitted) — no network calls.
-- **garmin_streams_test.go** unit-tests `extractRecord()` with synthetic
-  `proto.Message` fixtures (scale math, enhanced_speed preference, absent /
-  invalid HR and timestamp sentinels) and `downsampleRecords()` (cumulative
-  distance, avg speed, zero-elapsed guard) — no network calls.
+- **internal/garmin/render_test.go** renders `testdata/list-activities.json` and
+  asserts exact table rows, plus pace/duration edge cases and stream rendering —
+  no network calls.
+- **internal/mcpserver/server_test.go** connects an MCP client over
+  `mcp.NewInMemoryTransports()` and asserts both `list_activities` and
+  `get_activity_streams` tools are advertised; also unit-tests
+  `normalizedLimit()` and `validate()` for the activity list tool.
+- **internal/garmin/activities_test.go** unit-tests `activityQueryParams()`
+  (notably: no `limit` param when the limit is omitted) — no network calls.
+- **internal/garmin/streams_test.go** unit-tests `extractRecord()` with
+  synthetic `proto.Message` fixtures (scale math, enhanced_speed preference,
+  absent / invalid HR and timestamp sentinels) and `downsampleRecords()`
+  (cumulative distance, avg speed, zero-elapsed guard) — no network calls.
 
 ## Troubleshooting
 
@@ -292,9 +308,10 @@ and gotchas, not restatements of the code.
 
 ## Tool Description Maintenance
 
-When updating the `get_activity_streams` tool description in `server.go`,
-ensure it includes all decoded metrics:
-- heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m), vertical oscillation (mm), running power
+When updating the `get_activity_streams` tool description in
+`internal/mcpserver/server.go`, ensure it includes all decoded metrics:
+- heart rate, cadence (rpm), speed (m/s), distance (m), altitude (m),
+  vertical oscillation (mm), running power (W), ground contact time (ms)
 
 The tool description appears in MCP client tool lists and should be kept consistent with README.md and AGENTS.md.
 

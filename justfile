@@ -3,7 +3,7 @@ set dotenv-load
 
 # Run the MCP server on stdio (stdout is the protocol channel; Ctrl-C to stop)
 run:
-    go run .
+    go run ./cmd/garmin-connect-mcp
 
 # Run the test suite (no network calls)
 test:
@@ -11,7 +11,7 @@ test:
 
 # Build the server binary to bin/garmin-connect-mcp
 build:
-    go build -o bin/garmin-connect-mcp .
+    go build -o bin/garmin-connect-mcp ./cmd/garmin-connect-mcp
 
 # Smoke-test the stdio transport: initialize + tools/list over a pipe
 smoke: build

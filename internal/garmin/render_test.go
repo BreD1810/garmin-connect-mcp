@@ -1,4 +1,4 @@
-package main
+package garmin
 
 import (
 	"encoding/json"
@@ -27,7 +27,7 @@ func TestRenderActivitiesTable(t *testing.T) {
 		t.Fatalf("expected 3 activities, got %d", len(activities))
 	}
 
-	table := renderActivitiesTable(activities)
+	table := RenderActivitiesTable(activities)
 	lines := strings.Split(strings.TrimRight(table, "\n"), "\n")
 
 	if len(lines) != len(activities)+2 {

@@ -1,17 +1,21 @@
-package main
+// Package mcpserver registers the Garmin Connect MCP tools and adapts them to
+// the MCP SDK.
+package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/BreD1810/garmin-connect-mcp/internal/garmin"
 )
 
 const (
-	maxActivityLimit = 500
-	serverVersion    = "0.1.0"
-	dateLayout       = "2006-01-02"
+	serverVersion = "0.1.0"
+	dateLayout    = "2006-01-02"
 )
 
 // listActivitiesArgs is the input schema for the list_activities tool. All
@@ -24,14 +28,14 @@ type listActivitiesArgs struct {
 }
 
 // normalizedLimit returns the limit to send to Garmin: 0 means omit the
-// parameter entirely (API default of 99), anything above maxActivityLimit
-// is clamped.
+// parameter entirely (API default of 99), anything above
+// garmin.MaxActivityLimit is clamped.
 func (a listActivitiesArgs) normalizedLimit() int {
 	switch {
 	case a.Limit <= 0:
 		return 0
-	case a.Limit > maxActivityLimit:
-		return maxActivityLimit
+	case a.Limit > garmin.MaxActivityLimit:
+		return garmin.MaxActivityLimit
 	default:
 		return a.Limit
 	}
@@ -72,7 +76,7 @@ func listActivities(ctx context.Context, _ *mcp.CallToolRequest, args listActivi
 	if err := args.validate(); err != nil {
 		return nil, nil, err
 	}
-	activities, err := fetchActivities(ctx, args.normalizedLimit(), args.StartDate, args.EndDate)
+	activities, err := garmin.FetchActivities(ctx, args.normalizedLimit(), args.StartDate, args.EndDate)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,12 +86,37 @@ func listActivities(ctx context.Context, _ *mcp.CallToolRequest, args listActivi
 		}, nil, nil
 	}
 	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: renderActivitiesTable(activities)}},
+		Content: []mcp.Content{&mcp.TextContent{Text: garmin.RenderActivitiesTable(activities)}},
 	}, nil, nil
 }
 
-// newServer builds the MCP server with its single tool registered.
-func newServer() *mcp.Server {
+// getActivityStreamsArgs is the input schema for the get_activity_streams
+// tool. A zero-value Columns selector means "all columns".
+type getActivityStreamsArgs struct {
+	ActivityID    int                   `json:"activity_id" jsonschema:"Garmin Connect activity ID"`
+	SampleSeconds int                   `json:"sample_seconds,omitempty" jsonschema:"downsample every N seconds, default 60s"`
+	Columns       garmin.ColumnSelector `json:"columns,omitempty" jsonschema:"filter output columns; omit to include all: timestamp, heart_rate, cadence, speed, distance, elevation, vertical_oscillation, running_power, ground_contact_time"`
+}
+
+// getActivityStreams downloads an activity's FIT file, decodes and downsamples
+// its record stream, and returns a markdown summary plus the structured data.
+func getActivityStreams(ctx context.Context, _ *mcp.CallToolRequest, args getActivityStreamsArgs) (*mcp.CallToolResult, any, error) {
+	summary, err := garmin.FetchActivityStreams(ctx, args.ActivityID, args.SampleSeconds)
+	if errors.Is(err, garmin.ErrNoRecordStream) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("No record stream found for activity %d.", args.ActivityID)}},
+		}, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: garmin.RenderStreamsMarkdown(summary, args.Columns)}},
+	}, summary, nil
+}
+
+// NewServer builds the MCP server with both Garmin tools registered.
+func NewServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "garmin-connect",
 		Title:   "Garmin Connect",

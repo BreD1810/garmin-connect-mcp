@@ -1,4 +1,4 @@
-package main
+package garmin
 
 import (
 	"math"
@@ -292,7 +292,7 @@ func TestRenderStreamsMarkdownAllColumns(t *testing.T) {
 		{Timestamp: base.Add(time.Minute), HeartRate: 145, Cadence: 85, Speed: 3.6, Distance: 210},
 	}
 
-	columns := columnSelector{
+	columns := ColumnSelector{
 		Timestamp:           true,
 		HeartRate:           true,
 		Cadence:             true,
@@ -305,7 +305,7 @@ func TestRenderStreamsMarkdownAllColumns(t *testing.T) {
 	}
 
 	s := downsampleRecords(records, 60, 99)
-	output := renderStreamsMarkdown(&s, columns)
+	output := RenderStreamsMarkdown(&s, columns)
 
 	t.Logf("Full column output:\n%s\n", output)
 
@@ -333,7 +333,7 @@ func TestRenderStreamsMarkdownFilteredColumns(t *testing.T) {
 		{Timestamp: base.Add(time.Minute), HeartRate: 145, Cadence: 85, Speed: 3.6, Distance: 210},
 	}
 
-	columns := columnSelector{
+	columns := ColumnSelector{
 		HeartRate:           true,
 		Cadence:             true,
 		Speed:               true,
@@ -346,7 +346,7 @@ func TestRenderStreamsMarkdownFilteredColumns(t *testing.T) {
 	}
 
 	s := downsampleRecords(records, 60, 100)
-	output := renderStreamsMarkdown(&s, columns)
+	output := RenderStreamsMarkdown(&s, columns)
 
 	t.Logf("Filtered column output:\n%s\n", output)
 
@@ -374,7 +374,7 @@ func TestRenderStreamsMarkdownMinimalColumns(t *testing.T) {
 		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
 	}
 
-	columns := columnSelector{
+	columns := ColumnSelector{
 		HeartRate:           true,
 		Speed:               true,
 		Distance:            true,
@@ -387,7 +387,7 @@ func TestRenderStreamsMarkdownMinimalColumns(t *testing.T) {
 	}
 
 	s := downsampleRecords(records, 60, 101)
-	output := renderStreamsMarkdown(&s, columns)
+	output := RenderStreamsMarkdown(&s, columns)
 
 	t.Logf("Minimal column output:\n%s\n", output)
 
@@ -411,7 +411,7 @@ func TestRenderStreamsMarkdownTimestampOnly(t *testing.T) {
 		{Timestamp: base, HeartRate: 140, Speed: 3.5, Distance: 105},
 	}
 
-	columns := columnSelector{
+	columns := ColumnSelector{
 		Timestamp:           true,
 		HeartRate:           false,
 		Cadence:             false,
@@ -424,7 +424,7 @@ func TestRenderStreamsMarkdownTimestampOnly(t *testing.T) {
 	}
 
 	s := downsampleRecords(records, 60, 102)
-	output := renderStreamsMarkdown(&s, columns)
+	output := RenderStreamsMarkdown(&s, columns)
 
 	t.Logf("Timestamp-only output:\n%s\n", output)
 
@@ -450,7 +450,7 @@ func TestRenderStreamsMarkdownZeroSelectorDefaultsToAll(t *testing.T) {
 	}
 
 	s := downsampleRecords(records, 60, 103)
-	output := renderStreamsMarkdown(&s, columnSelector{})
+	output := RenderStreamsMarkdown(&s, ColumnSelector{})
 
 	wantHeader := "| Time (UTC) | HR (bpm) | Cadence (rpm) | Speed (m/s) | Distance (m) | " +
 		"Altitude (m) | Vertical Oscillation (mm) | Running Power (W) | GCT (ms) |"

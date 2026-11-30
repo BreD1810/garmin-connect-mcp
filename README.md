@@ -213,22 +213,24 @@ Two kinds of tests, neither making network calls:
 
 ```
 garmin-connect-mcp/
-├── main.go               # Entry point: signal handling + server.Run
-├── server.go             # MCP server setup + tool registration
-├── garmin.go             # Garmin HTTP client: activity fetch + request helpers
-├── garmin_streams.go     # get_activity_streams: download FIT, decode records (HR, speed, distance, altitude, cadence)
-├── garmin_streams_test.go # Unit tests for stream decoding with cadence support
-├── token.go              # API key loading + JWT fetch/cache
-├── activity.go           # Activity type, formatters, markdown table
-├── server_test.go        # Integration tests (in-memory transports)
-├── activity_test.go      # Unit tests (table rendering/formatting)
-├── garmin_test.go        # Unit tests (activity query parameter building)
-├── justfile              # just recipes with automatic .env loading
-├── .env.example          # Template for .env (gitignored)
-├── testdata/             # Captured API responses used by tests (committed)
+├── cmd/garmin-connect-mcp/
+│   └── main.go               # Entry point: signal handling + server.Run
+├── internal/garmin/
+│   ├── client.go             # Shared HTTP client, token cache, request helpers
+│   ├── activities.go         # Activity type + activity list fetch
+│   ├── streams.go            # FIT download, downsampling, stream types
+│   ├── fit.go                # FIT decoding, gzip/ZIP handling
+│   ├── render.go             # Markdown tables and formatting
+│   ├── testdata/             # Captured API responses used by tests (committed)
+│   └── *_test.go             # Unit tests for the garmin package
+├── internal/mcpserver/
+│   ├── server.go             # MCP server setup + tool registration/handlers
+│   └── server_test.go        # Integration tests (in-memory transports)
+├── justfile                  # just recipes with automatic .env loading
+├── .env.example              # Template for .env (gitignored)
 ├── go.mod / go.sum
-├── README.md             # This file
-└── AGENTS.md             # Agent/developer documentation
+├── README.md                 # This file
+└── AGENTS.md                 # Agent/developer documentation
 ```
 
 ## Authentication

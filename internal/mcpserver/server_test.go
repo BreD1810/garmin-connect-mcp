@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/BreD1810/garmin-connect-mcp/internal/garmin"
 )
 
 // TestListActivitiesToolRegistered connects a client to the server over the
@@ -15,7 +17,7 @@ func TestListActivitiesToolRegistered(t *testing.T) {
 	ctx := context.Background()
 
 	t1, t2 := mcp.NewInMemoryTransports()
-	if _, err := newServer().Connect(ctx, t1, nil); err != nil {
+	if _, err := NewServer().Connect(ctx, t1, nil); err != nil {
 		t.Fatalf("server connect: %v", err)
 	}
 
@@ -54,8 +56,8 @@ func TestNormalizedLimit(t *testing.T) {
 		{-1, 0}, // nonsense in: treated as omitted
 		{1, 1},  // passthrough
 		{10, 10},
-		{maxActivityLimit, maxActivityLimit},
-		{maxActivityLimit + 1, maxActivityLimit}, // clamped
+		{garmin.MaxActivityLimit, garmin.MaxActivityLimit},
+		{garmin.MaxActivityLimit + 1, garmin.MaxActivityLimit}, // clamped
 	}
 	for _, c := range cases {
 		if got := (listActivitiesArgs{Limit: c.in}).normalizedLimit(); got != c.want {
