@@ -66,8 +66,15 @@ func TestExtractRecordCyclingCadence(t *testing.T) {
 
 	s := downsampleRecords(records, 60, 45)
 
-	t.Logf("downsampled summary: points=%d avgHR=%.1f avgSpeed=%.2f m/s",
-		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
+	if s.PointCount != 2 {
+		t.Errorf("PointCount = %d, want 2", s.PointCount)
+	}
+	if s.AvgCadenceRPM != 85.0 {
+		t.Errorf("AvgCadenceRPM = %v, want 85.0", s.AvgCadenceRPM)
+	}
+	if s.MaxCadenceRPM != 90 {
+		t.Errorf("MaxCadenceRPM = %d, want 90", s.MaxCadenceRPM)
+	}
 }
 
 // TestExtractRecordGroundContactTime tests that ground contact time is extracted for running activities.
@@ -266,8 +273,15 @@ func TestDownsampleRecordsWithCadence(t *testing.T) {
 
 	s := downsampleRecords(records, 60, 45)
 
-	t.Logf("downsampled summary: points=%d avgHR=%.1f avgSpeed=%.2f m/s",
-		s.PointCount, s.AvgHR, s.AvgSpeedMPS)
+	if s.PointCount != 2 {
+		t.Errorf("PointCount = %d, want 2", s.PointCount)
+	}
+	if s.AvgCadenceRPM != 85.0 {
+		t.Errorf("AvgCadenceRPM = %v, want 85.0", s.AvgCadenceRPM)
+	}
+	if s.MaxCadenceRPM != 90 {
+		t.Errorf("MaxCadenceRPM = %d, want 90", s.MaxCadenceRPM)
+	}
 }
 
 // TestRenderStreamsMarkdownAllColumns tests rendering with all columns enabled (default).
